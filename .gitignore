@@ -1,0 +1,15 @@
+# Build outputs & CMake FetchContent dependencies
+build/
+out/
+.vs/
+*.user
+*.pdb
+*.ilk
+
+# External optional runtime SDKs (downloaded by scripts/fetch_rife_dml.ps1)
+external/
+
+# User runtime configs, saved profiles, and benchmark logs
+*.ini
+profiles/
+tests/*.log
