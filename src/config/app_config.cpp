@@ -61,6 +61,15 @@ bool SaveAppConfig(const std::wstring& path, const AppConfig& cfg) {
     out << "render.vibrance=" << cfg.render.vibrance << "\n";
     out << "render.saturation=" << cfg.render.saturation << "\n";
 
+    out << "audio.enabled=" << (cfg.audio.enabled ? 1 : 0) << "\n";
+    out << "audio.muted=" << (cfg.audio.muted ? 1 : 0) << "\n";
+    out << "audio.volume=" << cfg.audio.volume << "\n";
+    out << "audio.inputDeviceId=" << cfg.audio.inputDeviceId << "\n";
+    out << "audio.outputDeviceId=" << cfg.audio.outputDeviceId << "\n";
+    out << "audio.autoLipSync=" << (cfg.audio.autoLipSync ? 1 : 0) << "\n";
+    out << "audio.manualDelayMs=" << cfg.audio.manualDelayMs << "\n";
+    out << "capture.deviceLink=" << cfg.captureDeviceLink << "\n";
+
     for (const auto& [name, enabled] : cfg.fxEnabled) {
         out << "fx.enabled." << name << "=" << (enabled ? 1 : 0) << "\n";
     }
@@ -157,6 +166,22 @@ bool LoadAppConfig(const std::wstring& path, AppConfig& cfg) {
             cfg.render.vibrance = std::clamp(static_cast<float>(std::atof(v.c_str())), -1.0f, 1.5f);
         } else if (k == "render.saturation") {
             cfg.render.saturation = std::clamp(static_cast<float>(std::atof(v.c_str())), 0.0f, 2.0f);
+        } else if (k == "audio.enabled") {
+            cfg.audio.enabled = ParseBool(v, cfg.audio.enabled);
+        } else if (k == "audio.muted") {
+            cfg.audio.muted = ParseBool(v, cfg.audio.muted);
+        } else if (k == "audio.volume") {
+            cfg.audio.volume = std::clamp(static_cast<float>(std::atof(v.c_str())), 0.0f, 1.0f);
+        } else if (k == "audio.inputDeviceId") {
+            cfg.audio.inputDeviceId = v;
+        } else if (k == "audio.outputDeviceId") {
+            cfg.audio.outputDeviceId = v;
+        } else if (k == "audio.autoLipSync") {
+            cfg.audio.autoLipSync = ParseBool(v, cfg.audio.autoLipSync);
+        } else if (k == "audio.manualDelayMs") {
+            cfg.audio.manualDelayMs = std::clamp(static_cast<float>(std::atof(v.c_str())), -50.0f, 200.0f);
+        } else if (k == "capture.deviceLink") {
+            cfg.captureDeviceLink = v;
         } else if (k.rfind("fx.enabled.", 0) == 0) {
             cfg.fxEnabled[k.substr(11)] = ParseBool(v, false);
         } else if (k.rfind("fx.uniform.", 0) == 0) {

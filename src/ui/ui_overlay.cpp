@@ -392,9 +392,7 @@ bool BeginLockedWidgetWindow(
     uint32_t dispH,
     uint64_t acrylicBlurTexId,
     uint64_t iconAtlasTexId,
-    ImFont* titleFont,
-    bool& pinned,
-    bool& open) {
+    ImFont* titleFont) {
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
 
@@ -423,41 +421,6 @@ bool BeginLockedWidgetWindow(
     dl->AddText(ImVec2(pos.x + 40.0f, pos.y + (42.0f - tsz.y) * 0.5f), IM_COL32(246, 248, 250, 255), title);
     if (titleFont) ImGui::PopFont();
 
-    // Right-aligned Pin & Close icon buttons
-    ImGui::PushID(winId);
-    const float btnSize = 26.0f;
-    const float closeX = pos.x + size.x - 12.0f - btnSize;
-    const float pinX = closeX - 6.0f - btnSize;
-    const float btnY = pos.y + (42.0f - btnSize) * 0.5f;
-
-    ImGui::SetCursorScreenPos(ImVec2(pinX, btnY));
-    if (ImGui::InvisibleButton("##pin", ImVec2(btnSize, btnSize))) {
-        pinned = !pinned;
-    }
-    const bool pinHov = ImGui::IsItemHovered();
-    if (pinHov || pinned) {
-        dl->AddRectFilled(ImVec2(pinX, btnY), ImVec2(pinX + btnSize, btnY + btnSize),
-                          pinned ? IM_COL32(16, 134, 42, 95) : IM_COL32(255, 255, 255, 20), 6.0f);
-    }
-    DrawSvgIconAt(dl, iconAtlasTexId, pinned ? IconId::PinFilled : IconId::Pin,
-                  ImVec2(pinX + 5.0f, btnY + 5.0f), 16.0f,
-                  pinned ? IM_COL32(42, 224, 94, 255) : (pinHov ? IM_COL32(255, 255, 255, 255) : IM_COL32(170, 175, 185, 220)));
-
-    ImGui::SetCursorScreenPos(ImVec2(closeX, btnY));
-    if (ImGui::InvisibleButton("##close", ImVec2(btnSize, btnSize))) {
-        open = false;
-        pinned = false;
-    }
-    const bool closeHov = ImGui::IsItemHovered();
-    if (closeHov) {
-        dl->AddRectFilled(ImVec2(closeX, btnY), ImVec2(closeX + btnSize, btnY + btnSize),
-                          IM_COL32(190, 50, 50, 140), 6.0f);
-    }
-    DrawSvgIconAt(dl, iconAtlasTexId, IconId::Close,
-                  ImVec2(closeX + 5.0f, btnY + 5.0f), 16.0f,
-                  closeHov ? IM_COL32(255, 255, 255, 255) : IM_COL32(170, 175, 185, 220));
-    ImGui::PopID();
-
     ImGui::SetCursorPosY(50.0f);
     return true;
 }
@@ -481,21 +444,21 @@ void UIOverlay::LoadFonts() {
     };
 
     // Static Windows 11 Segoe UI fonts render crisp and readable (unlike variable-weight SegUIVar.ttf)
-    fontBody_ = tryFont("C:\\Windows\\Fonts\\segoeui.ttf", 16.0f);
+    fontBody_ = tryFont("C:\\Windows\\Fonts\\segoeui.ttf", 17.5f);
     if (!fontBody_) fontBody_ = io.Fonts->AddFontDefault();
 
-    fontTitle_ = tryFont("C:\\Windows\\Fonts\\seguisb.ttf", 17.0f);
-    if (!fontTitle_) fontTitle_ = tryFont("C:\\Windows\\Fonts\\segoeuib.ttf", 17.0f);
+    fontTitle_ = tryFont("C:\\Windows\\Fonts\\seguisb.ttf", 19.0f);
+    if (!fontTitle_) fontTitle_ = tryFont("C:\\Windows\\Fonts\\segoeuib.ttf", 19.0f);
     if (!fontTitle_) fontTitle_ = fontBody_;
 
-    fontSmall_ = tryFont("C:\\Windows\\Fonts\\segoeui.ttf", 13.0f);
+    fontSmall_ = tryFont("C:\\Windows\\Fonts\\segoeui.ttf", 14.5f);
     if (!fontSmall_) fontSmall_ = fontBody_;
 
-    fontMono_ = tryFont("C:\\Windows\\Fonts\\CascadiaMono.ttf", 14.5f);
-    if (!fontMono_) fontMono_ = tryFont("C:\\Windows\\Fonts\\consola.ttf", 14.5f);
+    fontMono_ = tryFont("C:\\Windows\\Fonts\\CascadiaMono.ttf", 16.0f);
+    if (!fontMono_) fontMono_ = tryFont("C:\\Windows\\Fonts\\consola.ttf", 16.0f);
     if (!fontMono_) fontMono_ = fontBody_;
 
-    fontHeroMono_ = tryFont("C:\\Windows\\Fonts\\CascadiaMono.ttf", 21.0f);
+    fontHeroMono_ = tryFont("C:\\Windows\\Fonts\\CascadiaMono.ttf", 23.0f);
     if (!fontHeroMono_) fontHeroMono_ = fontMono_;
 }
 
@@ -541,8 +504,7 @@ void UIOverlay::ApplyFluentTheme() {
 }
 
 bool UIOverlay::HasVisibleElements(bool rawPassthrough) const {
-    if (overlayOpen_ || rawPassthrough || commandBarAlpha_ > 0.02f) return true;
-    return wCapture_.pinned || wCadence_.pinned || wPicture_.pinned || wTelemetry_.pinned;
+    return overlayOpen_ || rawPassthrough || commandBarAlpha_ > 0.02f;
 }
 
 OverlayActions UIOverlay::Draw(
@@ -554,13 +516,17 @@ OverlayActions UIOverlay::Draw(
     const std::vector<CaptureDeviceInfo>& devices,
     int& selectedDeviceIdx,
     int& selectedModeIdx,
+    const std::vector<AudioEndpointInfo>& audioInputs,
+    const std::vector<AudioEndpointInfo>& audioOutputs,
     CadenceConfig& cadenceCfg,
     RenderSettings& renderSettings,
+    AudioSettings& audioSettings,
     std::vector<FxEffectDesc>& reshadeEffects,
     const std::vector<std::string>& savedProfiles,
     int& selectedProfileIdx,
     const CaptureTelemetry& capTel,
     const RenderTelemetry& renTel,
+    const AudioTelemetry& audioTel,
     const std::string& statusBanner) {
     ApplyFluentTheme();
     OverlayActions actions{};
@@ -571,14 +537,14 @@ OverlayActions UIOverlay::Draw(
     commandBarAlpha_ += (barTarget - commandBarAlpha_) * (std::min)(1.0f, dtSec * 12.0f);
 
     if (commandBarAlpha_ > 0.02f) {
-        DrawCommandDock(dispW, dispH, acrylicBlurTexId, iconAtlasTexId, renderSettings, capTel, renTel, actions);
+        DrawCommandDock(dispW, dispH, acrylicBlurTexId, iconAtlasTexId, renderSettings, audioSettings, capTel, renTel, actions);
     }
 
     // Subtle status badge when overlay is hidden and Raw Passthrough is active
     if (!overlayOpen_ && renderSettings.rawPassthrough && commandBarAlpha_ < 0.1f) {
         ImGui::SetNextWindowPos(ImVec2(18.0f, 16.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(194.0f, 30.0f), ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
+        ImGui::SetNextWindowSize(ImVec2(220.0f, 34.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 7.0f));
         ImGui::Begin("##RawBadge", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -613,44 +579,38 @@ OverlayActions UIOverlay::Draw(
         ImGui::PopStyleVar();
     }
 
-    constexpr float kColW = 404.0f;
+    constexpr float kColW = 524.0f;
     constexpr float kMarginX = 18.0f;
     constexpr float kGap = 12.0f;
 
-    // Left column (under top-left menu dock)
-    float leftY = (commandBarAlpha_ > 0.05f) ? (16.0f + 88.0f + kGap) : 16.0f;
-    const bool showCapture = (overlayOpen_ && wCapture_.open) || wCapture_.pinned;
-    const bool showCadence = (overlayOpen_ && wCadence_.open) || wCadence_.pinned;
-
-    if (showCapture) {
-        const float h = 540.0f;
-        DrawCaptureWidget(kMarginX, leftY, kColW, h, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
-                          devices, selectedDeviceIdx, selectedModeIdx, renderSettings,
-                          savedProfiles, selectedProfileIdx, capTel, statusBanner, actions);
-        leftY += h + kGap;
-    }
-    if (showCadence) {
-        const float h = (std::min)(680.0f, (std::max)(260.0f, static_cast<float>(dispH) - leftY - 16.0f));
-        DrawCadenceWidget(kMarginX, leftY, kColW, h, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
-                          cadenceCfg, renderSettings, capTel, renTel, actions);
-    }
-
-    // Right column (locked in right pillarbox)
-    const float rightX = (std::max)(kMarginX + kColW + 16.0f, static_cast<float>(dispW) - kColW - kMarginX);
-    float rightY = 16.0f;
-    const bool showTelemetry = (overlayOpen_ && wTelemetry_.open) || wTelemetry_.pinned;
-    const bool showPicture = (overlayOpen_ && wPicture_.open) || wPicture_.pinned;
-
-    if (showTelemetry) {
-        const float h = 342.0f;
-        DrawTelemetryWidget(rightX, rightY, kColW, h, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
-                            capTel, renTel);
-        rightY += h + kGap;
-    }
-    if (showPicture) {
-        const float h = (std::max)(300.0f, static_cast<float>(dispH) - rightY - 16.0f);
-        DrawPictureWidget(rightX, rightY, kColW, h, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
-                          renderSettings, reshadeEffects, renTel, actions);
+    // Single left-side tabbed panel under top-left command dock
+    if (overlayOpen_) {
+        const float leftY = (commandBarAlpha_ > 0.05f) ? (16.0f + 92.0f + kGap) : 16.0f;
+        const float panelH = (std::max)(320.0f, static_cast<float>(dispH) - leftY - 16.0f);
+        switch (activeTab_) {
+            case OverlayTab::Capture:
+                DrawCaptureWidget(kMarginX, leftY, kColW, panelH, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
+                                  devices, selectedDeviceIdx, selectedModeIdx, audioInputs, audioOutputs,
+                                  renderSettings, audioSettings, savedProfiles, selectedProfileIdx,
+                                  capTel, audioTel, statusBanner, actions);
+                break;
+            case OverlayTab::Cadence:
+                DrawCadenceWidget(kMarginX, leftY, kColW, panelH, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
+                                  cadenceCfg, renderSettings, capTel, renTel, actions);
+                break;
+            case OverlayTab::Picture:
+                DrawPictureWidget(kMarginX, leftY, kColW, panelH, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
+                                  renderSettings, reshadeEffects, renTel, actions);
+                break;
+            case OverlayTab::Stats:
+                DrawTelemetryWidget(kMarginX, leftY, kColW, panelH, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
+                                    capTel, renTel, audioTel);
+                break;
+            case OverlayTab::About:
+                DrawAboutWidget(kMarginX, leftY, kColW, panelH, dispW, dispH, acrylicBlurTexId, iconAtlasTexId,
+                                renTel, audioTel);
+                break;
+        }
     }
 
     return actions;
@@ -661,11 +621,12 @@ void UIOverlay::DrawCommandDock(
     uint64_t acrylicBlurTexId,
     uint64_t iconAtlasTexId,
     RenderSettings& renderSettings,
+    AudioSettings& audioSettings,
     const CaptureTelemetry& capTel,
     const RenderTelemetry& renTel,
     OverlayActions& actions) {
-    constexpr float dockW = 404.0f;
-    constexpr float dockH = 88.0f;
+    constexpr float dockW = 524.0f;
+    constexpr float dockH = 92.0f;
     const float dockX = -dockW * (1.0f - commandBarAlpha_) + 18.0f * commandBarAlpha_;
     constexpr float dockY = 16.0f;
 
@@ -679,33 +640,9 @@ void UIOverlay::DrawCommandDock(
     DrawAcrylicBackdrop(ImGui::GetBackgroundDrawList(), ImGui::GetWindowPos(), ImGui::GetWindowSize(),
                         10.0f, acrylicBlurTexId, dispW, dispH, 0.0f, commandBarAlpha_, true);
 
-    // Row 1: 4 equal Fluent widget toggle pills (total = 90.5 * 4 + 6 * 3 = 380 px)
-    constexpr float pillW = 90.5f;
-    constexpr float pillH = 32.0f;
-    if (FluentIconBtn("cb_cap", iconAtlasTexId, IconId::Capture, "Capture", pillW, pillH, overlayOpen_ && wCapture_.open)) {
-        if (!overlayOpen_) SetOverlayOpen(true);
-        else wCapture_.open = !wCapture_.open;
-    }
-    ImGui::SameLine(0.0f, 6.0f);
-    if (FluentIconBtn("cb_cad", iconAtlasTexId, IconId::Cadence, "Cadence", pillW, pillH, overlayOpen_ && wCadence_.open)) {
-        if (!overlayOpen_) SetOverlayOpen(true);
-        else wCadence_.open = !wCadence_.open;
-    }
-    ImGui::SameLine(0.0f, 6.0f);
-    if (FluentIconBtn("cb_pic", iconAtlasTexId, IconId::Picture, "Picture", pillW, pillH, overlayOpen_ && wPicture_.open)) {
-        if (!overlayOpen_) SetOverlayOpen(true);
-        else wPicture_.open = !wPicture_.open;
-    }
-    ImGui::SameLine(0.0f, 6.0f);
-    if (FluentIconBtn("cb_tel", iconAtlasTexId, IconId::Telemetry, "Stats", pillW, pillH, overlayOpen_ && wTelemetry_.open)) {
-        if (!overlayOpen_) SetOverlayOpen(true);
-        else wTelemetry_.open = !wTelemetry_.open;
-    }
-
-    // Row 2: Live status + Raw (F2) + Hide (F1) + Quit
-    ImGui::SetCursorPosY(48.0f);
+    // Row 1: Live FPS status + Mute (F3) + Raw (F2) + Hide (F1) + Exit
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 dotCenter(dockX + 18.0f, dockY + 62.0f);
+    const ImVec2 dotCenter(dockX + 18.0f, dockY + 24.0f);
     const ImU32 dotCol = renderSettings.rawPassthrough
         ? IM_COL32(245, 175, 45, 255)
         : (capTel.hasSignal ? IM_COL32(38, 218, 90, 255) : IM_COL32(160, 165, 175, 220));
@@ -725,19 +662,64 @@ void UIOverlay::DrawCommandDock(
     ImGui::TextDisabled("%s", renderSettings.rawPassthrough ? "RAW" : ModeShortLabel(capTel.effectiveMode));
     ImGui::PopFont();
 
-    // Right-aligned Raw (F2) + Hide (F1) + Quit buttons
-    ImGui::SameLine(dockW - 12.0f - 30.0f - 6.0f - 76.0f - 6.0f - 74.0f);
-    if (FluentButton("Raw (F2)", 74.0f, 28.0f, renderSettings.rawPassthrough)) {
-        renderSettings.rawPassthrough = !renderSettings.rawPassthrough;
-        actions.rawPassthroughToggled = true;
+    // Right-aligned Mute (F3) + Hide (F1) + Raw (F2) + Exit buttons
+    ImGui::SameLine(dockW - 12.0f - 46.0f - 5.0f - 72.0f - 5.0f - 76.0f - 5.0f - 28.0f);
+    const bool audioActiveUnmuted = audioSettings.enabled && !audioSettings.muted;
+    if (FluentIconBtn("cb_mute", iconAtlasTexId, IconId::Audio, nullptr, 28.0f, 28.0f,
+                      audioActiveUnmuted, audioSettings.enabled && audioSettings.muted)) {
+        audioSettings.muted = !audioSettings.muted;
+        actions.audioChanged = true;
+        actions.settingsChanged = true;
     }
-    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Mute / Unmute HDMI Audio (F3)");
+    }
+    ImGui::SameLine(0.0f, 5.0f);
     if (FluentButton(overlayOpen_ ? "Hide (F1)" : "Open (F1)", 76.0f, 28.0f)) {
         ToggleOverlay();
     }
-    ImGui::SameLine(0.0f, 6.0f);
-    if (FluentIconBtn("cb_quit", iconAtlasTexId, IconId::Power, nullptr, 30.0f, 28.0f, false, true)) {
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentButton("Raw (F2)", 72.0f, 28.0f, renderSettings.rawPassthrough)) {
+        renderSettings.rawPassthrough = !renderSettings.rawPassthrough;
+        actions.rawPassthroughToggled = true;
+    }
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentButton("Exit", 46.0f, 28.0f, false, true)) {
         actions.requestExit = true;
+    }
+
+    // Row 2: 5 equal Fluent tab buttons below FPS counter (96.0 * 5 + 5 * 4 = 500 px)
+    ImGui::SetCursorPosY(48.0f);
+    constexpr float pillW = 96.0f;
+    constexpr float pillH = 34.0f;
+    if (FluentIconBtn("cb_cap", iconAtlasTexId, IconId::Capture, "Capture", pillW, pillH,
+                      overlayOpen_ && activeTab_ == OverlayTab::Capture)) {
+        activeTab_ = OverlayTab::Capture;
+        if (!overlayOpen_) SetOverlayOpen(true);
+    }
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentIconBtn("cb_cad", iconAtlasTexId, IconId::Cadence, "Cadence", pillW, pillH,
+                      overlayOpen_ && activeTab_ == OverlayTab::Cadence)) {
+        activeTab_ = OverlayTab::Cadence;
+        if (!overlayOpen_) SetOverlayOpen(true);
+    }
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentIconBtn("cb_pic", iconAtlasTexId, IconId::Picture, "Picture", pillW, pillH,
+                      overlayOpen_ && activeTab_ == OverlayTab::Picture)) {
+        activeTab_ = OverlayTab::Picture;
+        if (!overlayOpen_) SetOverlayOpen(true);
+    }
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentIconBtn("cb_tel", iconAtlasTexId, IconId::Telemetry, "Stats", pillW, pillH,
+                      overlayOpen_ && activeTab_ == OverlayTab::Stats)) {
+        activeTab_ = OverlayTab::Stats;
+        if (!overlayOpen_) SetOverlayOpen(true);
+    }
+    ImGui::SameLine(0.0f, 5.0f);
+    if (FluentIconBtn("cb_abt", iconAtlasTexId, IconId::AppLogo, "About", pillW, pillH,
+                      overlayOpen_ && activeTab_ == OverlayTab::About)) {
+        activeTab_ = OverlayTab::About;
+        if (!overlayOpen_) SetOverlayOpen(true);
     }
 
     ImGui::End();
@@ -750,16 +732,19 @@ void UIOverlay::DrawCaptureWidget(
     uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
     const std::vector<CaptureDeviceInfo>& devices,
     int& selectedDeviceIdx, int& selectedModeIdx,
+    const std::vector<AudioEndpointInfo>& audioInputs,
+    const std::vector<AudioEndpointInfo>& audioOutputs,
     RenderSettings& renderSettings,
+    AudioSettings& audioSettings,
     const std::vector<std::string>& savedProfiles,
     int& selectedProfileIdx,
     const CaptureTelemetry& capTel,
+    const AudioTelemetry& audioTel,
     const std::string& statusBanner,
     OverlayActions& actions) {
     if (!BeginLockedWidgetWindow("##WCapture", "Capture & Display", IconId::Capture,
                                  ImVec2(posX, posY), ImVec2(width, height),
-                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_,
-                                 wCapture_.pinned, wCapture_.open)) {
+                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_)) {
         return;
     }
 
@@ -834,39 +819,6 @@ void UIOverlay::DrawCaptureWidget(
     ImGui::EndChild();
 
     ImGui::Spacing();
-    ImGui::BeginChild("##cap_disp", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    ImGui::PushFont(fontSmall_);
-    ImGui::TextDisabled("ASPECT RATIO");
-    ImGui::PopFont();
-    const char* aspectLabels[3] = {"16:9 Fit", "21:9 Fill", "1:1 Native"};
-    int aspectIdx = static_cast<int>(renderSettings.aspectMode);
-    if (FluentSegmentedControl("aspect_seg", aspectLabels, 3, aspectIdx)) {
-        renderSettings.aspectMode = static_cast<AspectRatioMode>(aspectIdx);
-        renderSettings.upscaleTo1440p = (renderSettings.aspectMode != AspectRatioMode::Native1x1);
-        actions.settingsChanged = true;
-    }
-
-    ImGui::PushFont(fontSmall_);
-    ImGui::TextDisabled("DISPLAY SYNC");
-    ImGui::PopFont();
-    const char* syncLabels[3] = {"Tear-Free VRR", "Allow Tearing", "VSync"};
-    int syncIdx = static_cast<int>(renderSettings.syncMode);
-    if (FluentSegmentedControl("sync_seg", syncLabels, 3, syncIdx)) {
-        renderSettings.syncMode = static_cast<PresentSyncMode>(syncIdx);
-        actions.settingsChanged = true;
-    }
-
-    if (FluentPillToggle("Raw Passthrough (F2)", &renderSettings.rawPassthrough, fontSmall_,
-                       "Master bypass: disables PostFX, ReShade, TSR, CAS, and Frame Gen")) {
-        actions.rawPassthroughToggled = true;
-    }
-    if (FluentPillToggle("Limited RGB (16-235)", &renderSettings.limitedRange, fontSmall_, "Console Standard HDMI Range (16-235)")) {
-        actions.settingsChanged = true;
-    }
-    FluentPillToggle("Synthetic Test Pattern", &renderSettings.testPattern, fontSmall_, "Panning test signal without HDMI input");
-    ImGui::EndChild();
-
-    ImGui::Spacing();
     ImGui::BeginChild("##cap_profiles", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
     ImGui::PushFont(fontSmall_);
     ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "SAVED PROFILES (.ini)");
@@ -916,6 +868,180 @@ void UIOverlay::DrawCaptureWidget(
         }
     }
     ImGui::EndChild();
+
+    ImGui::Spacing();
+    ImGui::BeginChild("##cap_disp", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("ASPECT RATIO");
+    ImGui::PopFont();
+    const char* aspectLabels[3] = {"16:9 Fit", "21:9 Fill", "1:1 Native"};
+    int aspectIdx = static_cast<int>(renderSettings.aspectMode);
+    if (FluentSegmentedControl("aspect_seg", aspectLabels, 3, aspectIdx)) {
+        renderSettings.aspectMode = static_cast<AspectRatioMode>(aspectIdx);
+        renderSettings.upscaleTo1440p = (renderSettings.aspectMode != AspectRatioMode::Native1x1);
+        actions.settingsChanged = true;
+    }
+
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("DISPLAY SYNC");
+    ImGui::PopFont();
+    const char* syncLabels[3] = {"Tear-Free VRR", "Allow Tearing", "VSync"};
+    int syncIdx = static_cast<int>(renderSettings.syncMode);
+    if (FluentSegmentedControl("sync_seg", syncLabels, 3, syncIdx)) {
+        renderSettings.syncMode = static_cast<PresentSyncMode>(syncIdx);
+        actions.settingsChanged = true;
+    }
+
+    if (FluentPillToggle("Raw Passthrough (F2)", &renderSettings.rawPassthrough, fontSmall_,
+                       "Master bypass: disables PostFX, ReShade, TSR, CAS, and Frame Gen")) {
+        actions.rawPassthroughToggled = true;
+    }
+    if (FluentPillToggle("Limited RGB (16-235)", &renderSettings.limitedRange, fontSmall_, "Console Standard HDMI Range (16-235)")) {
+        actions.settingsChanged = true;
+    }
+    FluentPillToggle("Synthetic Test Pattern", &renderSettings.testPattern, fontSmall_, "Panning test signal without HDMI input");
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+    ImGui::BeginChild("##cap_audio", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "AUDIO & LIP-SYNC (WASAPI)");
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    if (FluentPillToggle("HDMI Audio Passthrough", &audioSettings.enabled, fontSmall_,
+                         "Low-latency shared WASAPI loopback with auto A/V sync")) {
+        actions.audioChanged = true;
+        actions.audioRestart = true;
+        actions.settingsChanged = true;
+    }
+
+    // Audio Input Endpoint Combo
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("AUDIO INPUT");
+    ImGui::PopFont();
+    std::string curInLabel = "Auto (Match Capture Card)";
+    if (!audioSettings.inputDeviceId.empty()) {
+        curInLabel = "(Disconnected device)";
+        for (const auto& ep : audioInputs) {
+            if (WideToUtf8(ep.id) == audioSettings.inputDeviceId) {
+                curInLabel = WideToUtf8(ep.friendlyName);
+                break;
+            }
+        }
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##AudioInCombo", curInLabel.c_str())) {
+        if (ImGui::Selectable("Auto (Match Capture Card)", audioSettings.inputDeviceId.empty())) {
+            audioSettings.inputDeviceId.clear();
+            actions.audioChanged = true;
+            actions.audioRestart = true;
+            actions.settingsChanged = true;
+        }
+        for (const auto& ep : audioInputs) {
+            const std::string idUtf8 = WideToUtf8(ep.id);
+            const std::string nameUtf8 = WideToUtf8(ep.friendlyName);
+            const bool sel = (idUtf8 == audioSettings.inputDeviceId);
+            if (ImGui::Selectable(nameUtf8.c_str(), sel)) {
+                audioSettings.inputDeviceId = idUtf8;
+                actions.audioChanged = true;
+                actions.audioRestart = true;
+                actions.settingsChanged = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    // Audio Output Endpoint Combo
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("AUDIO OUTPUT");
+    ImGui::PopFont();
+    std::string curOutLabel = "System Default";
+    if (!audioSettings.outputDeviceId.empty()) {
+        curOutLabel = "(Disconnected output)";
+        for (const auto& ep : audioOutputs) {
+            if (WideToUtf8(ep.id) == audioSettings.outputDeviceId) {
+                curOutLabel = WideToUtf8(ep.friendlyName);
+                break;
+            }
+        }
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##AudioOutCombo", curOutLabel.c_str())) {
+        if (ImGui::Selectable("System Default", audioSettings.outputDeviceId.empty())) {
+            audioSettings.outputDeviceId.clear();
+            actions.audioChanged = true;
+            actions.audioRestart = true;
+            actions.settingsChanged = true;
+        }
+        for (const auto& ep : audioOutputs) {
+            const std::string idUtf8 = WideToUtf8(ep.id);
+            const std::string nameUtf8 = WideToUtf8(ep.friendlyName);
+            const bool sel = (idUtf8 == audioSettings.outputDeviceId);
+            if (ImGui::Selectable(nameUtf8.c_str(), sel)) {
+                audioSettings.outputDeviceId = idUtf8;
+                actions.audioChanged = true;
+                actions.audioRestart = true;
+                actions.settingsChanged = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    float volPct = audioSettings.volume * 100.0f;
+    if (FluentModernSlider("Audio Volume", &volPct, 85.0f, 0.0f, 100.0f, "%.0f%%", fontMono_, iconAtlasTexId)) {
+        audioSettings.volume = std::clamp(volPct / 100.0f, 0.0f, 1.0f);
+        actions.audioChanged = true;
+        actions.settingsChanged = true;
+    }
+
+    if (FluentPillToggle("Mute Audio (F3)", &audioSettings.muted, fontSmall_, "Quick mute/unmute without stopping stream")) {
+        actions.audioChanged = true;
+        actions.settingsChanged = true;
+    }
+
+    // Compact L/R stereo signal meter
+    {
+        const float meterW = ImGui::GetContentRegionAvail().x;
+        const ImVec2 mp = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float barH = 5.0f;
+        const float pL = std::clamp(audioTel.peakL, 0.0f, 1.0f);
+        const float pR = std::clamp(audioTel.peakR, 0.0f, 1.0f);
+        dl->AddRectFilled(mp, ImVec2(mp.x + meterW, mp.y + barH), IM_COL32(36, 40, 48, 255), 2.5f);
+        dl->AddRectFilled(mp, ImVec2(mp.x + meterW * pL, mp.y + barH),
+                          (pL > 0.9f) ? IM_COL32(235, 75, 75, 255) : IM_COL32(28, 195, 86, 255), 2.5f);
+        const ImVec2 mp2(mp.x, mp.y + barH + 3.0f);
+        dl->AddRectFilled(mp2, ImVec2(mp2.x + meterW, mp2.y + barH), IM_COL32(36, 40, 48, 255), 2.5f);
+        dl->AddRectFilled(mp2, ImVec2(mp2.x + meterW * pR, mp2.y + barH),
+                          (pR > 0.9f) ? IM_COL32(235, 75, 75, 255) : IM_COL32(28, 195, 86, 255), 2.5f);
+        ImGui::Dummy(ImVec2(meterW, barH * 2.0f + 5.0f));
+    }
+
+    if (FluentPillToggle("Auto Lip-Sync Compensation", &audioSettings.autoLipSync, fontSmall_,
+                         "Automatically matches audio delay to Frame Gen & GPU latency")) {
+        actions.audioChanged = true;
+        actions.settingsChanged = true;
+    }
+
+    if (FluentModernSlider("Manual A/V Offset", &audioSettings.manualDelayMs, 0.0f, -50.0f, 200.0f, "%+.1f ms", fontMono_, iconAtlasTexId)) {
+        actions.audioChanged = true;
+        actions.settingsChanged = true;
+    }
+
+    ImGui::PushFont(fontSmall_);
+    if (audioTel.running) {
+        ImGui::TextColored(
+            ImVec4(0.65f, 0.92f, 0.72f, 1.0f),
+            "Effective: %.1f ms (Auto %.1f + Manual %+.1f + Buf %.1f)",
+            audioTel.effectiveDelayMs, audioTel.autoDelayMs, audioSettings.manualDelayMs, audioTel.bufferMs);
+    } else if (audioSettings.enabled && !audioTel.status.empty()) {
+        ImGui::TextColored(ImVec4(0.98f, 0.72f, 0.22f, 1.0f), "%s", audioTel.status.c_str());
+    } else {
+        ImGui::TextDisabled("Audio passthrough off");
+    }
+    ImGui::PopFont();
+    ImGui::EndChild();
     ImGui::EndChild();
 
     ImGui::End();
@@ -932,8 +1058,7 @@ void UIOverlay::DrawCadenceWidget(
     OverlayActions& actions) {
     if (!BeginLockedWidgetWindow("##WCadence", "Cadence & Frame Gen", IconId::Cadence,
                                  ImVec2(posX, posY), ImVec2(width, height),
-                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_,
-                                 wCadence_.pinned, wCadence_.open)) {
+                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_)) {
         return;
     }
 
@@ -1053,8 +1178,7 @@ void UIOverlay::DrawPictureWidget(
     OverlayActions& actions) {
     if (!BeginLockedWidgetWindow("##WPicture", "Post-Processing & Shaders", IconId::Picture,
                                  ImVec2(posX, posY), ImVec2(width, height),
-                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_,
-                                 wPicture_.pinned, wPicture_.open)) {
+                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_)) {
         return;
     }
 
@@ -1285,11 +1409,11 @@ void UIOverlay::DrawTelemetryWidget(
     uint32_t dispW, uint32_t dispH,
     uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
     const CaptureTelemetry& capTel,
-    const RenderTelemetry& renTel) {
+    const RenderTelemetry& renTel,
+    const AudioTelemetry& audioTel) {
     if (!BeginLockedWidgetWindow("##WTelemetry", "Performance", IconId::Telemetry,
                                  ImVec2(posX, posY), ImVec2(width, height),
-                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_,
-                                 wTelemetry_.pinned, wTelemetry_.open)) {
+                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_)) {
         return;
     }
 
@@ -1297,7 +1421,7 @@ void UIOverlay::DrawTelemetryWidget(
 
     // Dual Fluent Hero Stat Tiles
     const float tileW = (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f;
-    ImGui::BeginChild("##tile_base", ImVec2(tileW, 64.0f), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##tile_base", ImVec2(tileW, 74.0f), ImGuiChildFlags_Borders);
     ImGui::PushFont(fontSmall_);
     if (renTel.inAppFgMultiplier > 1u) {
         ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "OUTPUT FPS (%ux FG)", renTel.inAppFgMultiplier);
@@ -1311,7 +1435,7 @@ void UIOverlay::DrawTelemetryWidget(
     ImGui::EndChild();
 
     ImGui::SameLine(0.0f, 8.0f);
-    ImGui::BeginChild("##tile_uniq", ImVec2(tileW, 64.0f), ImGuiChildFlags_Borders);
+    ImGui::BeginChild("##tile_uniq", ImVec2(tileW, 74.0f), ImGuiChildFlags_Borders);
     ImGui::PushFont(fontSmall_);
     ImGui::TextDisabled("UNIQUE GAME FPS");
     ImGui::PopFont();
@@ -1333,6 +1457,13 @@ void UIOverlay::DrawTelemetryWidget(
     ImGui::Text("Motion: %.2f flow / %.2f tsr / %.2f fg",
                 renTel.gpuOpticalFlowMs, renTel.gpuTsrPassMs, renTel.gpuFrameGenMs);
     ImGui::Text("USB Late: %llu   |   Spikes: %llu", capTel.usbLateFrames, renTel.presentSpikes);
+    if (audioTel.running) {
+        ImGui::Text("Audio: %u Hz | %.1f ms | Drift %+.2f%% | XRuns %llu",
+                    audioTel.sampleRate, audioTel.effectiveDelayMs, audioTel.driftPct,
+                    static_cast<unsigned long long>(audioTel.underruns + audioTel.overruns));
+    } else {
+        ImGui::Text("Audio: Off");
+    }
     ImGui::PopFont();
 
     ImGui::Spacing();
@@ -1353,6 +1484,87 @@ void UIOverlay::DrawTelemetryWidget(
     ImGui::EndChild();
     ImGui::EndChild();
 
+    ImGui::End();
+}
+
+void UIOverlay::DrawAboutWidget(
+    float posX, float posY, float width, float height,
+    uint32_t dispW, uint32_t dispH,
+    uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
+    const RenderTelemetry& renTel,
+    const AudioTelemetry& audioTel) {
+    if (!BeginLockedWidgetWindow("##WAbout", "About FrameBridge", IconId::AppLogo,
+                                 ImVec2(posX, posY), ImVec2(width, height),
+                                 dispW, dispH, acrylicBlurTexId, iconAtlasTexId, fontTitle_)) {
+        return;
+    }
+
+    ImGui::BeginChild("##abt_body", ImVec2(0, 0), ImGuiChildFlags_None);
+
+    // Header card
+    ImGui::BeginChild("##abt_head", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    DrawSvgIcon(iconAtlasTexId, IconId::AppLogo, 36.0f);
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::BeginGroup();
+    if (fontTitle_) ImGui::PushFont(fontTitle_);
+    ImGui::Text("FrameBridge v1.1.0");
+    if (fontTitle_) ImGui::PopFont();
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("Low-Latency DirectX 12 Console Capture & Enhancement Host");
+    ImGui::PopFont();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+
+    // Runtime & hardware status
+    ImGui::BeginChild("##abt_hw", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "RUNTIME & HARDWARE");
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::PushFont(fontMono_);
+    ImGui::Text("GPU: %s", renTel.adapterName.empty() ? "Unknown" : renTel.adapterName.c_str());
+    ImGui::Text("Display: %ux%u (Scaled %ux%u)",
+                renTel.outputWidth, renTel.outputHeight, renTel.scaledWidth, renTel.scaledHeight);
+    ImGui::Text("Motion Engine: %s", renTel.motionEngineReady ? "Ready (HLSL Flow v2 + TSR)" : "Unavailable");
+    ImGui::Text("Neural FG: %s", renTel.dmlStatus.empty() ? "Unavailable" : renTel.dmlStatus.c_str());
+    ImGui::Text("Audio: %s", audioTel.running ? "Active (48 kHz WASAPI)" : "Off");
+    ImGui::PopFont();
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+
+    // Keyboard shortcuts
+    ImGui::BeginChild("##abt_keys", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "KEYBOARD SHORTCUTS");
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::PushFont(fontMono_);
+    ImGui::Text("F1          Toggle Overlay");
+    ImGui::Text("F2          Raw Passthrough (Bypass FX & FG)");
+    ImGui::Text("F3          Mute / Unmute HDMI Audio");
+    ImGui::Text("Alt+Enter   Borderless Fullscreen / Windowed");
+    ImGui::Text("Shift+Esc   Exit FrameBridge");
+    ImGui::PopFont();
+    ImGui::EndChild();
+
+    ImGui::Spacing();
+
+    // License & open-source credits
+    ImGui::BeginChild("##abt_lic", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextColored(ImVec4(0.22f, 0.88f, 0.40f, 1.0f), "LICENSE & OPEN-SOURCE CREDITS");
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::TextWrapped("Released under the MIT License by FrameBridge Contributors.");
+    ImGui::PushFont(fontSmall_);
+    ImGui::TextDisabled("Third-party components: Dear ImGui, ONNX Runtime DirectML, Practical-RIFE v4.25, and Microsoft DirectML. See LICENSE and THIRD_PARTY_LICENSES.txt.");
+    ImGui::PopFont();
+    ImGui::EndChild();
+
+    ImGui::EndChild();
     ImGui::End();
 }
 

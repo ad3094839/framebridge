@@ -1,3 +1,4 @@
+#include "audio/wasapi_passthrough.h"
 #include "capture/mf_capture.h"
 
 #include <Windows.h>
@@ -55,10 +56,28 @@ void PrintDevices(const std::vector<fb::CaptureDeviceInfo>& devices) {
     }
 }
 
+void PrintAudioEndpoints(
+    const std::vector<fb::AudioEndpointInfo>& inputs,
+    const std::vector<fb::AudioEndpointInfo>& outputs) {
+    std::printf("\nFound %zu audio capture (input) endpoint(s):\n", inputs.size());
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        std::printf("  [%zu]%s %s\n", i, inputs[i].isDefault ? " *" : "  ",
+                    WideToUtf8(inputs[i].friendlyName).c_str());
+        std::printf("       ID: %s\n", WideToUtf8(inputs[i].id).c_str());
+    }
+    std::printf("\nFound %zu audio render (output) endpoint(s):\n", outputs.size());
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        std::printf("  [%zu]%s %s\n", i, outputs[i].isDefault ? " *" : "  ",
+                    WideToUtf8(outputs[i].friendlyName).c_str());
+        std::printf("       ID: %s\n", WideToUtf8(outputs[i].id).c_str());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     bool doList = false;
+    bool doListAudio = false;
     bool doR1 = false;
     int seconds = 5;
     int deviceIdx = -1;
@@ -66,6 +85,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--list") == 0) {
             doList = true;
+        } else if (std::strcmp(argv[i], "--list-audio") == 0) {
+            doListAudio = true;
         } else if (std::strcmp(argv[i], "--benchmark-r1") == 0) {
             doR1 = true;
         } else if (std::strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
@@ -76,19 +97,29 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!doList && !doR1) {
+    if (!doList && !doListAudio && !doR1) {
         doList = true;
     }
 
     std::vector<fb::CaptureDeviceInfo> devices;
     std::string err;
-    if (!fb::EnumerateVideoCaptureDevices(devices, &err)) {
+    if ((doList || doR1) && !fb::EnumerateVideoCaptureDevices(devices, &err)) {
         std::fprintf(stderr, "ERROR enumerating devices: %s\n", err.c_str());
         return 1;
     }
 
     if (doList) {
         PrintDevices(devices);
+    }
+
+    if (doListAudio) {
+        std::vector<fb::AudioEndpointInfo> inEps, outEps;
+        std::string audErr;
+        if (!fb::EnumerateAudioEndpoints(inEps, outEps, &audErr)) {
+            std::fprintf(stderr, "ERROR enumerating audio endpoints: %s\n", audErr.c_str());
+            return 1;
+        }
+        PrintAudioEndpoints(inEps, outEps);
     }
 
     if (!doR1) {

@@ -169,12 +169,7 @@ const char* kCompatPrelude = R"HLSL(
 Texture2D<float4> gCustomFxBackBuffer : register(t0);
 SamplerState gCustomFxLinear : register(s0);
 
-namespace ReShade {
-    static const int BackBuffer = 0;
-}
-namespace FrameBridge {
-    static const int BackBuffer = 0;
-}
+static const int __RS_BackBuffer = 0;
 
 float3 __RS_LinearToSrgb(float3 c) {
     c = saturate(c);
@@ -190,17 +185,17 @@ float3 __RS_SrgbToLinear(float3 c) {
     return lerp(lo, hi, step(0.04045, c));
 }
 
-float4 tex2D(int /*samplerId*/, float2 uv) {
+float4 __RS_tex2D(int samplerId, float2 uv) {
     float4 lin = gCustomFxBackBuffer.SampleLevel(gCustomFxLinear, uv, 0.0);
     return float4(__RS_LinearToSrgb(lin.rgb), lin.a);
 }
 
-float4 tex2Dlod(int /*samplerId*/, float4 uvLod) {
+float4 __RS_tex2Dlod(int samplerId, float4 uvLod) {
     float4 lin = gCustomFxBackBuffer.SampleLevel(gCustomFxLinear, uvLod.xy, uvLod.w);
     return float4(__RS_LinearToSrgb(lin.rgb), lin.a);
 }
 
-float4 tex2Doffset(int /*samplerId*/, float2 uv, int2 off) {
+float4 __RS_tex2Doffset(int samplerId, float2 uv, int2 off) {
     float4 lin = gCustomFxBackBuffer.SampleLevel(gCustomFxLinear, uv + float2(off) * BUFFER_PIXEL_SIZE, 0.0);
     return float4(__RS_LinearToSrgb(lin.rgb), lin.a);
 }
@@ -391,6 +386,12 @@ bool ParseCustomFxSource(const std::string& filename, const std::string& source,
         return false;
     }
 
+    // Rewrite DXC-only namespace syntax and built-in tex2D* names for SM 5.0 (FXC) compatibility
+    hlslBody = std::regex_replace(hlslBody, std::regex(R"(\b(?:ReShade|FrameBridge)\s*::\s*BackBuffer\b)"), "__RS_BackBuffer");
+    hlslBody = std::regex_replace(hlslBody, std::regex(R"(\btex2Doffset\s*\()"), "__RS_tex2Doffset(");
+    hlslBody = std::regex_replace(hlslBody, std::regex(R"(\btex2Dlod\s*\()"), "__RS_tex2Dlod(");
+    hlslBody = std::regex_replace(hlslBody, std::regex(R"(\btex2D\s*\()"), "__RS_tex2D(");
+
     // Build translated HLSL
     std::ostringstream oss;
     oss << kCompatPrelude << "\n";
@@ -480,7 +481,10 @@ bool CompileCustomFxPass(
     const FxEffectDesc& effect,
     size_t passIndex,
     std::vector<uint8_t>& outBytecode,
-    std::string* outError) {
+    std::string* outError,
+    bool* outIsDxbc,
+    bool forceFxc) {
+    if (outIsDxbc) *outIsDxbc = false;
     if (passIndex >= effect.passes.size()) {
         if (outError) *outError = "Invalid pass index";
         return false;
@@ -488,44 +492,47 @@ bool CompileCustomFxPass(
     const auto& pass = effect.passes[passIndex];
 
     // Primary: dxcompiler.dll (SM 6.0 DXIL)
-    if (HMODULE dxcMod = LoadDxcModule()) {
-        using DxcCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, REFIID, LPVOID*);
-        auto createInst = reinterpret_cast<DxcCreateInstanceFn>(GetProcAddress(dxcMod, "DxcCreateInstance"));
-        if (createInst) {
-            ComPtr<IDxcUtils> utils;
-            ComPtr<IDxcCompiler3> compiler;
-            if (SUCCEEDED(createInst(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) &&
-                SUCCEEDED(createInst(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))) {
-                DxcBuffer srcBuf{};
-                srcBuf.Ptr = effect.translatedHlsl.data();
-                srcBuf.Size = effect.translatedHlsl.size();
-                srcBuf.Encoding = DXC_CP_UTF8;
+    if (!forceFxc) {
+        if (HMODULE dxcMod = LoadDxcModule()) {
+            using DxcCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, REFIID, LPVOID*);
+            auto createInst = reinterpret_cast<DxcCreateInstanceFn>(GetProcAddress(dxcMod, "DxcCreateInstance"));
+            if (createInst) {
+                ComPtr<IDxcUtils> utils;
+                ComPtr<IDxcCompiler3> compiler;
+                if (SUCCEEDED(createInst(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) &&
+                    SUCCEEDED(createInst(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))) {
+                    DxcBuffer srcBuf{};
+                    srcBuf.Ptr = effect.translatedHlsl.data();
+                    srcBuf.Size = effect.translatedHlsl.size();
+                    srcBuf.Encoding = DXC_CP_UTF8;
 
-                std::wstring wEntry(pass.wrapperEntry.begin(), pass.wrapperEntry.end());
-                std::wstring wName(effect.filename.begin(), effect.filename.end());
-                const wchar_t* args[] = {
-                    wName.c_str(),
-                    L"-E", wEntry.c_str(),
-                    L"-T", L"ps_6_0",
-                    L"-O3",
-                };
+                    std::wstring wEntry(pass.wrapperEntry.begin(), pass.wrapperEntry.end());
+                    std::wstring wName(effect.filename.begin(), effect.filename.end());
+                    const wchar_t* args[] = {
+                        wName.c_str(),
+                        L"-E", wEntry.c_str(),
+                        L"-T", L"ps_6_0",
+                        L"-O3",
+                    };
 
-                ComPtr<IDxcResult> res;
-                if (SUCCEEDED(compiler->Compile(&srcBuf, args, _countof(args), nullptr, IID_PPV_ARGS(&res))) && res) {
-                    HRESULT status = E_FAIL;
-                    res->GetStatus(&status);
-                    if (SUCCEEDED(status)) {
-                        ComPtr<IDxcBlob> obj;
-                        if (SUCCEEDED(res->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&obj), nullptr)) && obj && obj->GetBufferSize() > 0) {
-                            const uint8_t* ptr = static_cast<const uint8_t*>(obj->GetBufferPointer());
-                            outBytecode.assign(ptr, ptr + obj->GetBufferSize());
-                            return true;
-                        }
-                    } else {
-                        ComPtr<IDxcBlobUtf8> errBlob;
-                        if (SUCCEEDED(res->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errBlob), nullptr)) && errBlob && errBlob->GetStringLength() > 0) {
-                            if (outError) *outError = errBlob->GetStringPointer();
-                            return false;
+                    ComPtr<IDxcResult> res;
+                    if (SUCCEEDED(compiler->Compile(&srcBuf, args, _countof(args), nullptr, IID_PPV_ARGS(&res))) && res) {
+                        HRESULT status = E_FAIL;
+                        res->GetStatus(&status);
+                        if (SUCCEEDED(status)) {
+                            ComPtr<IDxcBlob> obj;
+                            if (SUCCEEDED(res->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&obj), nullptr)) && obj && obj->GetBufferSize() > 0) {
+                                const uint8_t* ptr = static_cast<const uint8_t*>(obj->GetBufferPointer());
+                                outBytecode.assign(ptr, ptr + obj->GetBufferSize());
+                                if (outIsDxbc) *outIsDxbc = false;
+                                return true;
+                            }
+                        } else {
+                            ComPtr<IDxcBlobUtf8> errBlob;
+                            if (SUCCEEDED(res->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errBlob), nullptr)) && errBlob && errBlob->GetStringLength() > 0) {
+                                if (outError) *outError = errBlob->GetStringPointer();
+                                return false;
+                            }
                         }
                     }
                 }
@@ -554,6 +561,52 @@ bool CompileCustomFxPass(
             *outError = (errBlob && errBlob->GetBufferSize() > 0)
                 ? std::string(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize())
                 : "D3DCompile failed";
+        }
+        return false;
+    }
+
+    const uint8_t* ptr = static_cast<const uint8_t*>(codeBlob->GetBufferPointer());
+    outBytecode.assign(ptr, ptr + codeBlob->GetBufferSize());
+    if (outIsDxbc) *outIsDxbc = true;
+    return true;
+}
+
+bool CompileFullscreenQuadVsDxbc(std::vector<uint8_t>& outBytecode, std::string* outError) {
+    static constexpr char kQuadVsHlsl[] = R"HLSL(
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(uint vid : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    o.uv = uv;
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    return o;
+}
+)HLSL";
+
+    ComPtr<ID3DBlob> codeBlob;
+    ComPtr<ID3DBlob> errBlob;
+    HRESULT hr = D3DCompile(
+        kQuadVsHlsl,
+        sizeof(kQuadVsHlsl) - 1,
+        "custom_fx_quad_vs.hlsl",
+        nullptr,
+        nullptr,
+        "VSMain",
+        "vs_5_0",
+        D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        0,
+        &codeBlob,
+        &errBlob);
+
+    if (FAILED(hr) || !codeBlob) {
+        if (outError) {
+            *outError = (errBlob && errBlob->GetBufferSize() > 0)
+                ? std::string(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize())
+                : "D3DCompile VS failed";
         }
         return false;
     }

@@ -1,7 +1,9 @@
 #pragma once
 
+#include "audio/wasapi_passthrough.h"
 #include "cadence/cadence_engine.h"
 #include "capture/mf_capture.h"
+#include "config/audio_settings.h"
 #include "postfx/custom_fx.h"
 #include "render/d3d12_context.h"
 #include "ui/icon_atlas.h"
@@ -19,6 +21,8 @@ struct OverlayActions {
     bool cadenceChanged = false;
     bool settingsChanged = false;
     bool rawPassthroughToggled = false;
+    bool audioChanged = false;
+    bool audioRestart = false;
     bool reloadCustomFx = false;
     bool saveProfile = false;
     bool loadProfile = false;
@@ -51,19 +55,26 @@ public:
         const std::vector<CaptureDeviceInfo>& devices,
         int& selectedDeviceIdx,
         int& selectedModeIdx,
+        const std::vector<AudioEndpointInfo>& audioInputs,
+        const std::vector<AudioEndpointInfo>& audioOutputs,
         CadenceConfig& cadenceCfg,
         RenderSettings& renderSettings,
+        AudioSettings& audioSettings,
         std::vector<FxEffectDesc>& reshadeEffects,
         const std::vector<std::string>& savedProfiles,
         int& selectedProfileIdx,
         const CaptureTelemetry& capTel,
         const RenderTelemetry& renTel,
+        const AudioTelemetry& audioTel,
         const std::string& statusBanner);
 
 private:
-    struct WidgetState {
-        bool open = true;
-        bool pinned = false;
+    enum class OverlayTab : uint8_t {
+        Capture = 0,
+        Cadence = 1,
+        Picture = 2,
+        Stats = 3,
+        About = 4
     };
 
     void ApplyFluentTheme();
@@ -73,6 +84,7 @@ private:
         uint64_t acrylicBlurTexId,
         uint64_t iconAtlasTexId,
         RenderSettings& renderSettings,
+        AudioSettings& audioSettings,
         const CaptureTelemetry& capTel,
         const RenderTelemetry& renTel,
         OverlayActions& actions);
@@ -83,10 +95,14 @@ private:
         uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
         const std::vector<CaptureDeviceInfo>& devices,
         int& selectedDeviceIdx, int& selectedModeIdx,
+        const std::vector<AudioEndpointInfo>& audioInputs,
+        const std::vector<AudioEndpointInfo>& audioOutputs,
         RenderSettings& renderSettings,
+        AudioSettings& audioSettings,
         const std::vector<std::string>& savedProfiles,
         int& selectedProfileIdx,
         const CaptureTelemetry& capTel,
+        const AudioTelemetry& audioTel,
         const std::string& statusBanner,
         OverlayActions& actions);
 
@@ -114,17 +130,21 @@ private:
         uint32_t dispW, uint32_t dispH,
         uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
         const CaptureTelemetry& capTel,
-        const RenderTelemetry& renTel);
+        const RenderTelemetry& renTel,
+        const AudioTelemetry& audioTel);
 
+    void DrawAboutWidget(
+        float posX, float posY, float width, float height,
+        uint32_t dispW, uint32_t dispH,
+        uint64_t acrylicBlurTexId, uint64_t iconAtlasTexId,
+        const RenderTelemetry& renTel,
+        const AudioTelemetry& audioTel);
+
+    OverlayTab activeTab_ = OverlayTab::Capture;
     bool overlayOpen_ = true;
     float mouseIdleSec_ = 0.0f;
     float commandBarAlpha_ = 1.0f;
     bool themeApplied_ = false;
-
-    WidgetState wCapture_{true, false};
-    WidgetState wCadence_{true, false};
-    WidgetState wPicture_{true, false};
-    WidgetState wTelemetry_{true, true};  // Pinned by default in top-right pillarbox
 
     ImFont* fontBody_ = nullptr;
     ImFont* fontTitle_ = nullptr;

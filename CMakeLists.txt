@@ -46,8 +46,10 @@ target_include_directories(imgui_dx12 PUBLIC
 )
 target_link_libraries(imgui_dx12 PUBLIC d3d12 dxgi d3dcompiler)
 
-# Core library: AVX2 Luma MAD, Cadence Engine, Media Foundation Capture, Config, CustomFX, SVG Icons
+# Core library: AVX2 Luma MAD, Cadence Engine, Media Foundation Capture, WASAPI Audio, Config, CustomFX, SVG Icons
 add_library(framebridge_core STATIC
+    src/audio/audio_delay_ring.cpp
+    src/audio/wasapi_passthrough.cpp
     src/cadence/luma_mad_avx2.cpp
     src/cadence/cadence_engine.cpp
     src/cadence/frame_gen_pacer.cpp
@@ -66,6 +68,7 @@ target_link_libraries(framebridge_core PUBLIC
     avrt
     winmm
     ole32
+    propsys
     shlwapi
     d3dcompiler
     d2d1
@@ -173,9 +176,11 @@ if(DXC_EXECUTABLE)
     add_custom_command(TARGET framebridge POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/shaders/fx"
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/assets/icons"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/profiles"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_BINARY_DIR}/shaders" "$<TARGET_FILE_DIR:framebridge>/shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fx" "$<TARGET_FILE_DIR:framebridge>/shaders/fx"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons" "$<TARGET_FILE_DIR:framebridge>/assets/icons"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/profiles/Default.ini" "$<TARGET_FILE_DIR:framebridge>/profiles/Default.ini"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:framebridge>/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_LICENSES.txt" "$<TARGET_FILE_DIR:framebridge>/THIRD_PARTY_LICENSES.txt"
     )
@@ -184,9 +189,11 @@ else()
     add_custom_command(TARGET framebridge POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/shaders/fx"
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/assets/icons"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:framebridge>/profiles"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:framebridge>/shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/shaders/fx" "$<TARGET_FILE_DIR:framebridge>/shaders/fx"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons" "$<TARGET_FILE_DIR:framebridge>/assets/icons"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/profiles/Default.ini" "$<TARGET_FILE_DIR:framebridge>/profiles/Default.ini"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:framebridge>/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_LICENSES.txt" "$<TARGET_FILE_DIR:framebridge>/THIRD_PARTY_LICENSES.txt"
     )

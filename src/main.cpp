@@ -1,3 +1,5 @@
+#include "audio/audio_delay_ring.h"
+#include "audio/wasapi_passthrough.h"
 #include "cadence/cadence_engine.h"
 #include "cadence/frame_gen_pacer.h"
 #include "capture/mf_capture.h"
@@ -20,12 +22,14 @@
 #endif
 #include <Windows.h>
 #include <avrt.h>
+#include <dbt.h>
 #include <mmsystem.h>
 #include <shellapi.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -38,6 +42,8 @@ struct AppWindowState {
     fb::UIOverlay* overlay = nullptr;
     bool* rawPassthrough = nullptr;
     bool rawPassthroughToggled = false;
+    bool* audioMuted = nullptr;
+    bool audioMuteToggled = false;
     bool quitRequested = false;
     bool borderlessFullscreen = true;
     WINDOWPLACEMENT savedPlacement{sizeof(WINDOWPLACEMENT)};
@@ -46,6 +52,9 @@ struct AppWindowState {
     uint32_t pendingResizeWidth = 0;
     uint32_t pendingResizeHeight = 0;
     bool resizePending = false;
+    bool minimized = false;
+    bool deviceChangePending = false;
+    uint64_t deviceChangeTick = 0;
 };
 
 void ToggleBorderlessFullscreen(HWND hwnd, AppWindowState* state) {
@@ -107,16 +116,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             break;
         case WM_SIZE:
-            if (wParam != SIZE_MINIMIZED && state) {
-                const uint32_t newW = LOWORD(lParam);
-                const uint32_t newH = HIWORD(lParam);
-                if (newW > 0 && newH > 0) {
-                    state->pendingResizeWidth = newW;
-                    state->pendingResizeHeight = newH;
-                    state->resizePending = true;
+            if (state) {
+                state->minimized = (wParam == SIZE_MINIMIZED);
+                if (!state->minimized) {
+                    const uint32_t newW = LOWORD(lParam);
+                    const uint32_t newH = HIWORD(lParam);
+                    if (newW > 0 && newH > 0) {
+                        state->pendingResizeWidth = newW;
+                        state->pendingResizeHeight = newH;
+                        state->resizePending = true;
+                    }
                 }
             }
             return 0;
+        case WM_DEVICECHANGE:
+            if (state && (wParam == DBT_DEVNODES_CHANGED ||
+                          wParam == DBT_DEVICEARRIVAL ||
+                          wParam == DBT_DEVICEREMOVECOMPLETE)) {
+                state->deviceChangePending = true;
+                state->deviceChangeTick = GetTickCount64();
+            }
+            return TRUE;
         case WM_SYSKEYDOWN:
             if (wParam == VK_RETURN && (lParam & (1LL << 29)) != 0) {
                 ToggleBorderlessFullscreen(hwnd, state);
@@ -131,6 +151,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (wParam == VK_F2 && state && state->rawPassthrough) {
                 *state->rawPassthrough = !(*state->rawPassthrough);
                 state->rawPassthroughToggled = true;
+                return 0;
+            }
+            if (wParam == VK_F3 && state && state->audioMuted) {
+                *state->audioMuted = !(*state->audioMuted);
+                state->audioMuteToggled = true;
                 return 0;
             }
             if (wParam == VK_ESCAPE && (GetKeyState(VK_SHIFT) & 0x8000)) {
@@ -152,6 +177,32 @@ std::wstring GetExeDir() {
     wchar_t buf[MAX_PATH]{};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
     return std::filesystem::path(buf).parent_path().wstring();
+}
+
+std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::wstring ToLowerWide(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& ch : out) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    return out;
 }
 
 std::string FxUniformKey(const std::string& fxName, const std::string& uName, uint32_t comp, uint32_t totalComp) {
@@ -209,7 +260,17 @@ void WaitHighResMs(HANDLE hiResTimer, uint64_t targetQpc, double qpcFreqHz) {
     } while (static_cast<uint64_t>(now.QuadPart) < targetQpc);
 }
 
-int PickDefaultDevice(const std::vector<fb::CaptureDeviceInfo>& devices) {
+int PickDefaultDevice(const std::vector<fb::CaptureDeviceInfo>& devices, const std::wstring& savedLink = L"") {
+    if (devices.empty()) return -1;
+
+    if (!savedLink.empty()) {
+        for (size_t i = 0; i < devices.size(); ++i) {
+            if (devices[i].symbolicLink == savedLink) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+
     for (size_t i = 0; i < devices.size(); ++i) {
         const auto& link = devices[i].symbolicLink;
         if ((link.find(L"345f") != std::wstring::npos || link.find(L"345F") != std::wstring::npos) &&
@@ -217,7 +278,33 @@ int PickDefaultDevice(const std::vector<fb::CaptureDeviceInfo>& devices) {
             return static_cast<int>(i);
         }
     }
-    return devices.empty() ? -1 : 0;
+
+    static const wchar_t* kCaptureHints[] = {
+        L"hdmi", L"capture", L"usb3", L"elgato", L"avermedia",
+        L"cam link", L"macrosilicon", L"genki", L"shadowcast", L"ugreen", L"hagibis"
+    };
+    static const wchar_t* kWebcamPenalties[] = {
+        L"integrated", L"webcam", L"facetime", L"front camera", L"rear camera",
+        L"ir camera", L"chicony", L"truevision", L"user facing", L"surface camera", L"hd camera"
+    };
+
+    int bestIdx = 0;
+    int bestScore = -1000;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        const std::wstring name = ToLowerWide(devices[i].friendlyName);
+        int score = 0;
+        for (const wchar_t* hint : kCaptureHints) {
+            if (name.find(hint) != std::wstring::npos) score += 10;
+        }
+        for (const wchar_t* pen : kWebcamPenalties) {
+            if (name.find(pen) != std::wstring::npos) score -= 20;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    return bestIdx;
 }
 
 }  // namespace
@@ -317,9 +404,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         smokeSettings.upscaleMode = fb::UpscaleMode::TemporalSR;
         smokeSettings.frameGenMode = fb::FrameGenMode::InApp2x;
         fb::CadenceConfig smokeCadence{};
+        fb::AudioSettings smokeAudio{};
         std::vector<fb::CaptureDeviceInfo> noDevices;
+        std::vector<fb::AudioEndpointInfo> noAudioInputs;
+        std::vector<fb::AudioEndpointInfo> noAudioOutputs;
         std::vector<fb::FxEffectDesc> smokeEffects;
         const bool fxAllOk = d3d.LoadCustomFxEffects(customFxDir, smokeEffects);
+        bool fxcPsoOk = !smokeEffects.empty();
+        std::string fxcPsoErr;
+        if (!smokeEffects.empty()) {
+            fxcPsoOk = d3d.VerifyCustomFxFxcPso(smokeEffects[0], &fxcPsoErr);
+        }
         for (auto& fx : smokeEffects) {
             if (fx.compileError.empty()) fx.enabled = true;
         }
@@ -332,8 +427,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             overlay.Draw(
                 0.016f, monW, monH,
                 d3d.AcrylicBlurTextureId(), d3d.IconAtlasTextureId(),
-                noDevices, dIdx, mIdx, smokeCadence, smokeSettings, smokeEffects,
-                noProfiles, pIdx, {}, d3d.GetTelemetry(), "Smoke test");
+                noDevices, dIdx, mIdx, noAudioInputs, noAudioOutputs,
+                smokeCadence, smokeSettings, smokeAudio, smokeEffects,
+                noProfiles, pIdx, {}, d3d.GetTelemetry(), {}, "Smoke test");
             d3d.RenderVideoAndUi(nullptr, smokeSettings, smokeEffects, static_cast<float>(i) * 0.016f, true, alpha, isNew, false);
             d3d.EndFrame(smokeSettings.syncMode);
         }
@@ -350,8 +446,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 overlay.Draw(
                     0.016f, monW, monH,
                     d3d.AcrylicBlurTextureId(), d3d.IconAtlasTextureId(),
-                    noDevices, dIdx, mIdx, smokeCadence, smokeSettings, smokeEffects,
-                    noProfiles, pIdx, {}, d3d.GetTelemetry(), "Smoke test DML");
+                    noDevices, dIdx, mIdx, noAudioInputs, noAudioOutputs,
+                    smokeCadence, smokeSettings, smokeAudio, smokeEffects,
+                    noProfiles, pIdx, {}, d3d.GetTelemetry(), {}, "Smoke test DML");
                 d3d.RenderVideoAndUi(nullptr, smokeSettings, smokeEffects, static_cast<float>(6 + i) * 0.016f, true, alpha, isNew, false);
                 d3d.EndFrame(smokeSettings.syncMode);
             }
@@ -368,8 +465,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             overlay.Draw(
                 0.016f, monW, monH,
                 d3d.AcrylicBlurTextureId(), d3d.IconAtlasTextureId(),
-                noDevices, dIdx, mIdx, smokeCadence, smokeSettings, smokeEffects,
-                noProfiles, pIdx, {}, d3d.GetTelemetry(), "Smoke test Raw");
+                noDevices, dIdx, mIdx, noAudioInputs, noAudioOutputs,
+                smokeCadence, smokeSettings, smokeAudio, smokeEffects,
+                noProfiles, pIdx, {}, d3d.GetTelemetry(), {}, "Smoke test Raw");
             d3d.RenderVideoAndUi(nullptr, smokeSettings, smokeEffects, static_cast<float>(10 + i) * 0.016f, true, 1.0f, true, false);
             d3d.EndFrame(smokeSettings.syncMode);
         }
@@ -380,9 +478,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             FILE* f = nullptr;
             freopen_s(&f, "CONOUT$", "w", stdout);
         }
-        std::printf("SMOKE TEST PASS | Adapter=%s | Output=%ux%u | Scaled=%ux%u | CustomFx=%zu (allOk=%s) | SvgAtlas=%s | MotionEngine=%s (Flow=%.3fms TSR=%.3fms FG=%.3fms) | DML=%s (DmlFG=%.3fms | %s)\n",
+        std::printf("SMOKE TEST PASS | Adapter=%s | Output=%ux%u | Scaled=%ux%u | CustomFx=%zu (allOk=%s FxcPSO=%s%s%s) | SvgAtlas=%s | MotionEngine=%s (Flow=%.3fms TSR=%.3fms FG=%.3fms) | DML=%s (DmlFG=%.3fms | %s)\n",
                     tel.adapterName.c_str(), tel.outputWidth, tel.outputHeight, tel.scaledWidth, tel.scaledHeight,
-                    smokeEffects.size(), fxAllOk ? "true" : "false", iconsOk ? "ok" : iconErr.c_str(),
+                    smokeEffects.size(), fxAllOk ? "true" : "false",
+                    fxcPsoOk ? "ok" : "fail", fxcPsoOk ? "" : ":", fxcPsoOk ? "" : fxcPsoErr.c_str(),
+                    iconsOk ? "ok" : iconErr.c_str(),
                     tel.motionEngineReady ? "ok" : "fail",
                     hlslTel.gpuOpticalFlowMs, hlslTel.gpuTsrPassMs, hlslTel.gpuFrameGenMs,
                     tel.dmlAvailable ? (tel.dmlModelReady ? "rife-active" : "fallback") : "unavailable",
@@ -391,7 +491,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         DestroyWindow(hwnd);
         if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
         timeEndPeriod(1);
-        return (fxAllOk && iconsOk && tel.motionEngineReady) ? 0 : 3;
+        return (fxAllOk && fxcPsoOk && iconsOk && tel.motionEngineReady) ? 0 : 3;
     }
 
     if (benchmarkFg) {
@@ -416,22 +516,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return ok ? 0 : 4;
     }
 
-    std::vector<fb::CaptureDeviceInfo> devices;
-    fb::EnumerateVideoCaptureDevices(devices, &err);
-    int selectedDev = PickDefaultDevice(devices);
-    int selectedMode = (selectedDev >= 0) ? fb::SelectPreferredModeIndex(devices[selectedDev].modes, true) : -1;
-
     const std::wstring configPath = exeDir + L"\\framebridge.ini";
     const std::wstring profilesDir = exeDir + L"\\profiles";
     fb::AppConfig appCfg{};
     appCfg.cadence.mode = fb::CadenceMode::AutoDetect;
     appCfg.cadence.madThreshold = 0.08;
-    fb::LoadAppConfig(configPath, appCfg);
+    if (!fb::LoadAppConfig(configPath, appCfg)) {
+        fb::LoadProfile(profilesDir, "Default", appCfg);
+    }
+
+    std::vector<fb::CaptureDeviceInfo> devices;
+    fb::EnumerateVideoCaptureDevices(devices, &err);
+    int selectedDev = PickDefaultDevice(devices, Utf8ToWide(appCfg.captureDeviceLink));
+    int selectedMode = (selectedDev >= 0) ? fb::SelectPreferredModeIndex(devices[selectedDev].modes, true) : -1;
 
     fb::CadenceConfig& cadenceCfg = appCfg.cadence;
     fb::RenderSettings& renderSettings = appCfg.render;
+    fb::AudioSettings& audioSettings = appCfg.audio;
     renderSettings.rawPassthrough = false;
     winState.rawPassthrough = &renderSettings.rawPassthrough;
+    winState.audioMuted = &audioSettings.muted;
 
     std::vector<std::string> savedProfiles = fb::ListProfiles(profilesDir);
     int selectedProfileIdx = savedProfiles.empty() ? -1 : 0;
@@ -464,11 +568,45 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         if (!capture.Start(dev.symbolicLink, mode, cadenceCfg, &capErr)) {
             statusBanner = "Capture start failed: " + capErr;
         } else {
+            appCfg.captureDeviceLink = WideToUtf8(dev.symbolicLink);
             statusBanner = "Streaming " + mode.fourcc + " " + std::to_string(mode.width) + "x" + std::to_string(mode.height);
         }
     };
 
     startSelectedCapture();
+
+    std::vector<fb::AudioEndpointInfo> audioInputs;
+    std::vector<fb::AudioEndpointInfo> audioOutputs;
+    fb::EnumerateAudioEndpoints(audioInputs, audioOutputs, nullptr);
+    fb::WasapiPassthrough audioPass;
+    auto syncAudioSession = [&]() {
+        audioPass.SetVolumeAndMute(audioSettings.volume, audioSettings.muted);
+        if (!audioSettings.enabled) {
+            audioPass.Stop();
+            return;
+        }
+        std::wstring inId = Utf8ToWide(audioSettings.inputDeviceId);
+        if (inId.empty()) {
+            const std::wstring vidName = (selectedDev >= 0 && static_cast<size_t>(selectedDev) < devices.size())
+                ? devices[static_cast<size_t>(selectedDev)].friendlyName
+                : L"";
+            const int autoIdx = fb::PickDefaultAudioInput(audioInputs, vidName);
+            if (autoIdx >= 0 && static_cast<size_t>(autoIdx) < audioInputs.size()) {
+                inId = audioInputs[static_cast<size_t>(autoIdx)].id;
+            }
+        }
+        if (inId.empty()) {
+            audioPass.Stop();
+            statusBanner = "Audio: No matching HDMI audio input found; pick Audio Input.";
+            return;
+        }
+        const std::wstring outId = Utf8ToWide(audioSettings.outputDeviceId);
+        std::string audErr;
+        if (!audioPass.Start(inId, outId, &audErr)) {
+            statusBanner = "Audio start failed: " + audErr;
+        }
+    };
+    syncAudioSession();
 
     fb::FrameGenPacer fgPacer;
     auto prevAspectMode = renderSettings.aspectMode;
@@ -484,6 +622,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     MSG msg{};
     bool running = true;
+    bool sleepPrevented = false;
     while (running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
@@ -495,8 +634,43 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         if (!running || winState.quitRequested) break;
 
+        if (winState.minimized) {
+            if (sleepPrevented) {
+                SetThreadExecutionState(ES_CONTINUOUS);
+                sleepPrevented = false;
+            }
+            MsgWaitForMultipleObjectsEx(0, nullptr, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            continue;
+        }
+
         const fb::FrameSlot* freshFrame = capture.ConsumeLatestFrame();
         const auto capTel = capture.GetTelemetry();
+
+        if (winState.deviceChangePending && (GetTickCount64() - winState.deviceChangeTick >= 600)) {
+            winState.deviceChangePending = false;
+            const std::wstring activeLink = (selectedDev >= 0 && static_cast<size_t>(selectedDev) < devices.size())
+                ? devices[static_cast<size_t>(selectedDev)].symbolicLink
+                : Utf8ToWide(appCfg.captureDeviceLink);
+            fb::EnumerateVideoCaptureDevices(devices, &err);
+            fb::EnumerateAudioEndpoints(audioInputs, audioOutputs, nullptr);
+            bool activeStillPresent = false;
+            for (const auto& d : devices) {
+                if (!activeLink.empty() && d.symbolicLink == activeLink) {
+                    activeStillPresent = true;
+                    break;
+                }
+            }
+            if (!capTel.hasSignal || !activeStillPresent) {
+                selectedDev = PickDefaultDevice(devices, Utf8ToWide(appCfg.captureDeviceLink));
+                selectedMode = (selectedDev >= 0) ? fb::SelectPreferredModeIndex(devices[selectedDev].modes, true) : -1;
+                fgPacer.Reset();
+                d3d.ResetMotionHistory();
+                startSelectedCapture();
+                syncAudioSession();
+            } else if (audioSettings.enabled && !audioPass.IsRunning()) {
+                syncAudioSession();
+            }
+        }
 
         LARGE_INTEGER nowCheck{};
         QueryPerformanceCounter(&nowCheck);
@@ -507,6 +681,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             winState.rawPassthroughToggled = false;
             fgPacer.Reset();
             d3d.ResetMotionHistory();
+        }
+        if (winState.audioMuteToggled) {
+            winState.audioMuteToggled = false;
+            audioPass.SetVolumeAndMute(audioSettings.volume, audioSettings.muted);
+            fb::SaveAppConfig(configPath, appCfg);
         }
 
         const bool inAppFgActive = !renderSettings.rawPassthrough && (renderSettings.frameGenMode != fb::FrameGenMode::Off);
@@ -527,10 +706,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             : fb::PacedSubFrame{};
 
         const bool liveStreamActive = capTel.running && capTel.hasSignal && !renderSettings.testPattern;
+        if (liveStreamActive != sleepPrevented) {
+            if (liveStreamActive) {
+                SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+            } else {
+                SetThreadExecutionState(ES_CONTINUOUS);
+            }
+            sleepPrevented = liveStreamActive;
+        }
         bool shouldPresent = renderSettings.rawPassthrough
             ? ((freshFrame != nullptr) || renderSettings.testPattern || !capTel.running)
             : (sub.valid || (!inAppFgActive && (renderSettings.testPattern || !capTel.running)));
-        if (!shouldPresent && !capTel.hasSignal && !renderSettings.testPattern && msSincePresent >= 16.0) {
+        const double idleIntervalMs = overlay.IsOverlayOpen() ? 33.0 : 66.0;
+        if (!shouldPresent && !capTel.hasSignal && !renderSettings.testPattern && msSincePresent >= idleIntervalMs) {
             shouldPresent = true;
         }
         if (!shouldPresent && liveStreamActive && !fgPacer.HasPendingSubFrame() && overlay.IsOverlayOpen() && msSincePresent >= 33.3) {
@@ -596,12 +784,30 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
         d3d.BeginFrame();
         const auto renTel = d3d.GetTelemetry();
+        if (audioSettings.enabled) {
+            fb::LipSyncEstimateInput lipIn{};
+            lipIn.rawPassthrough = renderSettings.rawPassthrough;
+            lipIn.frameGenMode = renderSettings.frameGenMode;
+            lipIn.smoothPacerEnabled = cadenceCfg.enablePacer;
+            lipIn.smoothedUniqueIntervalMs = fgPacer.SmoothedUniqueIntervalMs();
+            lipIn.gpuTotalMs = renTel.gpuColorPassMs + renTel.gpuPostFxPassMs + renTel.gpuReShadePassMs +
+                               renTel.gpuOpticalFlowMs + renTel.gpuTsrPassMs + renTel.gpuFrameGenMs + renTel.gpuCasPassMs;
+            lipIn.pacerTargetMs = cadenceCfg.pacerTargetMs;
+            lipIn.autoLipSync = audioSettings.autoLipSync;
+            lipIn.manualDelayMs = audioSettings.manualDelayMs;
+            double autoPartMs = 0.0;
+            const double totalDelayMs = fb::ComputeAutoLipSyncDelayMs(lipIn, &autoPartMs);
+            audioPass.SetTargetDelayMs(totalDelayMs, autoPartMs);
+            audioPass.SetVolumeAndMute(audioSettings.volume, audioSettings.muted);
+        }
+        const auto audioTel = audioPass.GetTelemetry();
         const auto actions = overlay.Draw(
             dtSec, winState.winWidth, winState.winHeight,
             d3d.AcrylicBlurTextureId(), d3d.IconAtlasTextureId(),
             devices, selectedDev, selectedMode,
-            cadenceCfg, renderSettings, customEffects,
-            savedProfiles, selectedProfileIdx, capTel, renTel, statusBanner);
+            audioInputs, audioOutputs,
+            cadenceCfg, renderSettings, audioSettings, customEffects,
+            savedProfiles, selectedProfileIdx, capTel, renTel, audioTel, statusBanner);
 
         if (actions.requestExit) {
             running = false;
@@ -631,11 +837,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         } else if (actions.loadProfile) {
             const bool keepRaw = renderSettings.rawPassthrough;
             const bool keepTest = renderSettings.testPattern;
+            const std::string keepCapLink = appCfg.captureDeviceLink;
             if (fb::LoadProfile(profilesDir, actions.profileTargetName, appCfg)) {
                 renderSettings.rawPassthrough = keepRaw;
                 renderSettings.testPattern = keepTest;
+                if (appCfg.captureDeviceLink.empty()) {
+                    appCfg.captureDeviceLink = keepCapLink;
+                }
                 ApplyFxConfig(customEffects, appCfg);
                 capture.SetCadenceConfig(cadenceCfg);
+                syncAudioSession();
                 fgPacer.Reset();
                 d3d.ResetMotionHistory();
                 fb::SaveAppConfig(configPath, appCfg);
@@ -668,21 +879,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                 ? ("Reloaded " + std::to_string(customEffects.size()) + " .fx shader(s).")
                 : "Reloaded .fx shaders (some failed to compile; see Picture & FX).";
         }
-        if (actions.settingsChanged || actions.cadenceChanged) {
+        if (actions.settingsChanged || actions.cadenceChanged || actions.audioChanged) {
             SyncFxToConfig(customEffects, appCfg);
             fb::SaveAppConfig(configPath, appCfg);
         }
+        if (actions.audioRestart) {
+            syncAudioSession();
+        }
         if (actions.refreshDevices) {
             fb::EnumerateVideoCaptureDevices(devices, &err);
-            selectedDev = PickDefaultDevice(devices);
+            selectedDev = PickDefaultDevice(devices, Utf8ToWide(appCfg.captureDeviceLink));
             selectedMode = (selectedDev >= 0) ? fb::SelectPreferredModeIndex(devices[selectedDev].modes, true) : -1;
+            fb::EnumerateAudioEndpoints(audioInputs, audioOutputs, nullptr);
             fgPacer.Reset();
             d3d.ResetMotionHistory();
             startSelectedCapture();
+            syncAudioSession();
+            fb::SaveAppConfig(configPath, appCfg);
         } else if (actions.restartCapture) {
             fgPacer.Reset();
             d3d.ResetMotionHistory();
             startSelectedCapture();
+            syncAudioSession();
+            fb::SaveAppConfig(configPath, appCfg);
         }
 
         const float fgAlpha = renderSettings.rawPassthrough ? 1.0f : (sub.valid ? sub.alpha : 1.0f);
@@ -706,8 +925,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         QueryPerformanceCounter(&lastPresentQpc);
     }
 
+    SetThreadExecutionState(ES_CONTINUOUS);
     SyncFxToConfig(customEffects, appCfg);
     fb::SaveAppConfig(configPath, appCfg);
+    audioPass.Stop();
     capture.Stop();
     d3d.Shutdown();
     if (hiResTimer) CloseHandle(hiResTimer);

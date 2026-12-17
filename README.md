@@ -23,14 +23,21 @@ Ultra-low-latency DirectX 12 Windows capture and enhancement host for HDMI/UVC g
   - **Shared 2D Optical Flow v2 (`of_pyramid.hlsl`, `of_estimate.hlsl`, `of_filter.hlsl`, `of_masks.hlsl`):** 5-level Perceptual Luma + `3×3` Census Transform pyramid (`960×540` L0 → `60×34` L4), coarse-to-fine bidirectional `8×6` `msad4` + Census Hamming block matching with 6-prior PatchMatch initialization, per-level `3×3` vector median + edge-aware joint bilateral flow filtering, `960×540` forward–backward disocclusion mask, and automatic Static-HUD detector.
   - **Shared-Flow 2D Temporal Super-Resolution (`tsr_resolve.hlsl`, `1080p → 2560×1440`):** 5-tap Catmull-Rom history reprojection, `3×3` YCoCg variance clipping, HUD preservation, and Contrast Adaptive Sharpening + 1-bit temporal IGN dither (`Bilinear` / `Edge 12-Tap` / `2D-TSR` selectable in Picture & FX widget).
   - **In-App Multi-Rate 2D Frame Generation (`fg_synthesize.hlsl`, `2× / 3× / 4×`) + Optional DirectML Neural FG:** Directional occlusion-selecting bidirectional synthesis (`30 → 60/90/120 FPS` or `60 → 120 FPS`) with flow-divergence halo suppression, jitter-free QPC sub-frame pacer (`FrameGenPacer`), per-slider reset buttons app-wide, scene-cut MAD detection, Static-HUD bypass, visual debug views (`Flow / Disocc / HUD`), and dedicated Async Compute `DirectML.dll` Neural RIFE backend with 12-tap edge-adaptive `1440p` + confidence-gated HF detail unpack.
-- **`Raw Passthrough` Master Switch (`F2`) & User-Saved `.ini` Profiles:** Instantaneous before/after comparison (`Raw (F2)` in Command Dock or Capture widget) bypassing PostFX, `.fx` shaders, TSR, CAS, and Frame Gen without altering saved settings; save/load/delete custom `.ini` configs in `profiles\`.
+- **`Raw Passthrough` Master Switch (`F2`) & Shipped `Default` Profile:** Instantaneous before/after comparison (`Raw (F2)` in Command Dock or Capture tab) bypassing PostFX, `.fx` shaders, TSR, CAS, and Frame Gen without altering saved settings; ships with `profiles\Default.ini` auto-loaded on first launch plus custom `.ini` profile save/load/delete.
+- **Laptop-Friendly Capture & Power Management:**
+  - Automatically prevents Windows display sleep / dimming while actively streaming HDMI video (`SetThreadExecutionState`), and throttles/pauses rendering when minimized or idle without signal.
+  - Remembers the last-used capture card in `framebridge.ini` and deprioritizes built-in laptop webcams when auto-selecting a capture device.
+  - Handles USB capture card and audio endpoint hot-plugging automatically via `WM_DEVICECHANGE`.
+- **Low-Latency HDMI Audio Passthrough + Auto Lip-Sync Compensation (WASAPI):**
+  - Event-driven shared WASAPI capture-to-render loopback (`IAudioClient3` low-latency engine periods when available + `AUTOCONVERTPCM` fallback) operating in canonical `48 kHz` stereo float32 without exclusive-mode lockouts.
+  - Built-in `500 ms` stereo delay ring with ±0.5% PI clock-drift resampling, click-free volume/mute ramping (`F3`), live stereo peak meter, and automatic lip-sync delay estimation tied to active Frame Gen (`2× / 3× / 4×`), Smooth Pacer, GPU render latency, and `Raw Passthrough` (`F2`), plus `-50..+200 ms` manual trim.
 - **Flexible Windowed / Borderless Display & Framing:**
   - Launch into borderless fullscreen or press **`Alt+Enter`** at any time to toggle between borderless fullscreen and resizable `1600×900` windowed mode.
   - Centered `16:9 Fit`, cropped ultrawide (`21:9 Fill`), or unscaled `1:1 Native` rendered via a standard DX12 graphics RTV draw pass (compatible with external driver frame generation when In-App FG is `Off`).
-- **Windows 11 Fluent / Acrylic Overlay:**
-  - **Real GPU Acrylic Backdrop Blur:** 1/4-res 2-pass separable Gaussian blur (`acrylic_blur.hlsl`) + subtle luminosity grain + multi-layer soft drop shadows + `1 px` inner-glow borders behind locked Fluent widgets.
-  - **Crisp Native SVG Icons & Windows 11 Typography:** 14 custom vector `.svg` icons rasterized via Direct2D 1.3 + WIC at startup, paired with static `Segoe UI` and `Cascadia Mono` tabular telemetry fonts.
-  - Auto-saves all settings, widget states, and `.fx` shader parameters to `framebridge.ini`.
+- **Windows 11 Fluent / Acrylic Tabbed Overlay:**
+  - Single left-side tabbed dock (**Capture**, **Cadence**, **Picture**, **Stats**, **About**) with **1/4-res 2-pass separable Gaussian blur** (`acrylic_blur.hlsl`), luminosity grain, soft drop shadows, and `1 px` inner-glow borders.
+  - **Crisp Native SVG Icons & Windows 11 Typography:** 15 custom vector `.svg` icons rasterized via Direct2D 1.3 + WIC at startup, paired with static `Segoe UI` and `Cascadia Mono` tabular telemetry fonts.
+  - Auto-saves all settings, selected capture device, audio config, and `.fx` shader parameters to `framebridge.ini`.
 
 ---
 
@@ -64,14 +71,15 @@ ctest --test-dir build --output-on-failure
 ## Usage & Controls
 
 1. Connect your console / HDMI source (`1080p @ 60 Hz`, Standard/Limited RGB recommended) to your USB 3.0 capture card.
-2. Launch `.\build\framebridge.exe`.
-3. **(Optional) DirectML Neural RIFE Backend:** To stage optional `onnxruntime.dll` (`1.18+`) and `rife.onnx` (`FP16` flow model), run `.\scripts\fetch_rife_dml.ps1` and rebuild.
+2. Launch `.\build\framebridge.exe` (or `framebridge.exe` from a release bundle — `profiles\Default.ini`, `onnxruntime.dll`, and `models\rife.onnx` are pre-bundled in release archives).
+3. **(Building from source with DirectML Neural RIFE):** To stage `onnxruntime.dll` and `rife.onnx` locally before building, run `.\scripts\fetch_rife_dml.ps1` and rebuild.
 
 ### Keyboard Shortcuts
 | Key / Mouse | Action |
 | :--- | :--- |
-| **`F1`** or Left-Edge Pull Tab | Toggle Fluent Floating Overlay (pinned widgets stay visible) |
+| **`F1`** or Left-Edge Pull Tab | Toggle Fluent Tabbed Overlay |
 | **`F2`** or `Raw (F2)` | Toggle **Raw Passthrough** (bypass all PostFX, `.fx` shaders, TSR, CAS & Frame Gen) |
+| **`F3`** or Audio Dock Button | Toggle **HDMI Audio Mute** |
 | **`Alt + Enter`** | Toggle **Borderless Fullscreen** / **Windowed** (`1600×900` resizable) |
 | **Mouse Move** | Reveals the Top Floating Command Bar for 3 seconds when overlay is dismissed |
 | **`Shift + Esc`** | Exit application |
@@ -89,6 +97,11 @@ Drop single-pass or multi-pass `.fx` files (supporting standard `FrameBridge::Ba
 List all connected capture devices and native uncompressed formats:
 ```bat
 .\build\framebridge_probe.exe --list
+```
+
+List active WASAPI audio input and output endpoints:
+```bat
+.\build\framebridge_probe.exe --list-audio
 ```
 
 Run a 10-second capture jitter & HDMI noise-floor benchmark (R1/R2):
@@ -148,6 +161,7 @@ Run the backend objective Frame Generation quality (PSNR / MAE) & pacing benchma
 │   └── fx/                          # Built-in .fx shaders (Clarity, FilmicTonemap, FXAA_Fast, LumaSharpen, CinematicGlow)
 ├── src/
 │   ├── main.cpp
+│   ├── audio/                       # WASAPI HDMI audio passthrough + 500 ms drift-compensating delay ring
 │   ├── cadence/                     # AVX2 luma MAD + CadenceEngine + FrameGenPacer
 │   ├── capture/                     # Async Media Foundation UVC capture + wait-free triple buffer
 │   ├── config/                      # Render settings, framebridge.ini & user profiles manager

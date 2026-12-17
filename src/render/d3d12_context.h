@@ -58,6 +58,7 @@ public:
     bool ResizeSwapChain(uint32_t newWidth, uint32_t newHeight, std::string* outError = nullptr);
 
     bool LoadCustomFxEffects(const std::wstring& fxDir, std::vector<FxEffectDesc>& outEffects);
+    bool VerifyCustomFxFxcPso(const FxEffectDesc& fx, std::string* outError = nullptr);
     bool UploadIconAtlas(const IconAtlasPixels& atlas, std::string* outError = nullptr);
 
     bool BeginFrame();
@@ -153,6 +154,7 @@ private:
 
     // ReShade .fx Graphics PSOs + CBV upload ring
     std::vector<uint8_t> presentVsBytecode_;
+    std::vector<uint8_t> presentVsDxbcBytecode_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> reshadeRootSig_;
     std::vector<std::vector<Microsoft::WRL::ComPtr<ID3D12PipelineState>>> reshadePsos_;
     Microsoft::WRL::ComPtr<ID3D12Resource> reshadeCbBuffer_;

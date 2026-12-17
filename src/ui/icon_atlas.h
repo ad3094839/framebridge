@@ -21,7 +21,8 @@ enum class IconId : uint32_t {
     Refresh = 11,
     Display = 12,
     Sparkle = 13,
-    Count = 14
+    Audio = 14,
+    Count = 15
 };
 
 struct IconAtlasPixels {

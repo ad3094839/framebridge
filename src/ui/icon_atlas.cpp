@@ -41,6 +41,7 @@ const wchar_t* IconFilename(IconId id) {
         case IconId::Refresh: return L"refresh.svg";
         case IconId::Display: return L"display.svg";
         case IconId::Sparkle: return L"sparkle.svg";
+        case IconId::Audio: return L"audio.svg";
         default: return L"";
     }
 }

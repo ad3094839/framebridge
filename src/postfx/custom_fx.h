@@ -57,6 +57,11 @@ bool CompileCustomFxPass(
     const FxEffectDesc& effect,
     size_t passIndex,
     std::vector<uint8_t>& outBytecode,
-    std::string* outError = nullptr);
+    std::string* outError = nullptr,
+    bool* outIsDxbc = nullptr,
+    bool forceFxc = false);
+
+/// Compiles the fullscreen-triangle vertex shader as SM 5.0 DXBC for pairing with FXC pixel shaders.
+bool CompileFullscreenQuadVsDxbc(std::vector<uint8_t>& outBytecode, std::string* outError = nullptr);
 
 }  // namespace fb

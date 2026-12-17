@@ -35,12 +35,20 @@ jobs:
         shell: pwsh
         run: |
           $stage = "dist/FrameBridge-win64"
-          New-Item -ItemType Directory -Force -Path "$stage/shaders/fx", "$stage/assets/icons" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/shaders/fx", "$stage/assets/icons", "$stage/profiles" | Out-Null
           Copy-Item "build/framebridge.exe" "$stage/"
           Copy-Item "build/framebridge_probe.exe" "$stage/"
           Copy-Item "build/shaders/*.cso" "$stage/shaders/"
           Copy-Item "build/shaders/fx/*.fx" "$stage/shaders/fx/"
           Copy-Item "build/assets/icons/*.svg" "$stage/assets/icons/"
+          Copy-Item "profiles/Default.ini" "$stage/profiles/"
+          if (Test-Path "build/onnxruntime.dll") {
+            Copy-Item "build/onnxruntime.dll" "$stage/"
+          }
+          if (Test-Path "build/models/rife.onnx") {
+            New-Item -ItemType Directory -Force -Path "$stage/models" | Out-Null
+            Copy-Item "build/models/rife.onnx" "$stage/models/"
+          }
           Copy-Item "LICENSE", "THIRD_PARTY_LICENSES.txt", "README.md" "$stage/"
 
       - name: Upload build artifact

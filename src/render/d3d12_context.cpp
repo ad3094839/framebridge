@@ -798,16 +798,28 @@ bool D3D12Context::LoadCustomFxEffects(const std::wstring& fxDir, std::vector<Fx
         for (size_t p = 0; p < fx.passes.size(); ++p) {
             std::vector<uint8_t> psBytes;
             std::string compErr;
-            if (!CompileCustomFxPass(fx, p, psBytes, &compErr)) {
+            bool isDxbc = false;
+            if (!CompileCustomFxPass(fx, p, psBytes, &compErr, &isDxbc)) {
                 fx.compileError = compErr;
                 fx.enabled = false;
                 allOk = false;
                 break;
             }
 
+            if (isDxbc && presentVsDxbcBytecode_.empty()) {
+                std::string vsErr;
+                if (!CompileFullscreenQuadVsDxbc(presentVsDxbcBytecode_, &vsErr)) {
+                    fx.compileError = vsErr;
+                    fx.enabled = false;
+                    allOk = false;
+                    break;
+                }
+            }
+            const auto& vsBytes = isDxbc ? presentVsDxbcBytecode_ : presentVsBytecode_;
+
             D3D12_GRAPHICS_PIPELINE_STATE_DESC gpso{};
             gpso.pRootSignature = reshadeRootSig_.Get();
-            gpso.VS = {presentVsBytecode_.data(), presentVsBytecode_.size()};
+            gpso.VS = {vsBytes.data(), vsBytes.size()};
             gpso.PS = {psBytes.data(), psBytes.size()};
             gpso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             gpso.SampleMask = UINT_MAX;
@@ -828,6 +840,43 @@ bool D3D12Context::LoadCustomFxEffects(const std::wstring& fxDir, std::vector<Fx
         }
     }
     return allOk;
+}
+
+bool D3D12Context::VerifyCustomFxFxcPso(const FxEffectDesc& fx, std::string* outError) {
+    if (!device_ || !reshadeRootSig_ || fx.passes.empty()) {
+        if (outError) *outError = "Device or effect not ready";
+        return false;
+    }
+    if (presentVsDxbcBytecode_.empty()) {
+        if (!CompileFullscreenQuadVsDxbc(presentVsDxbcBytecode_, outError)) {
+            return false;
+        }
+    }
+    std::vector<uint8_t> psBytes;
+    bool isDxbc = false;
+    if (!CompileCustomFxPass(fx, 0, psBytes, outError, &isDxbc, true)) {
+        return false;
+    }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC gpso{};
+    gpso.pRootSignature = reshadeRootSig_.Get();
+    gpso.VS = {presentVsDxbcBytecode_.data(), presentVsDxbcBytecode_.size()};
+    gpso.PS = {psBytes.data(), psBytes.size()};
+    gpso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    gpso.SampleMask = UINT_MAX;
+    gpso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    gpso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    gpso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    gpso.NumRenderTargets = 1;
+    gpso.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    gpso.SampleDesc.Count = 1;
+
+    ComPtr<ID3D12PipelineState> testPso;
+    HRESULT hr = device_->CreateGraphicsPipelineState(&gpso, IID_PPV_ARGS(&testPso));
+    if (FAILED(hr)) {
+        if (outError) *outError = HrMsg("CreateGraphicsPipelineState CustomFx (FXC)", hr);
+        return false;
+    }
+    return true;
 }
 
 bool D3D12Context::ResizeSwapChain(uint32_t newWidth, uint32_t newHeight, std::string* outError) {

@@ -11,5 +11,6 @@ external/
 
 # User runtime configs, saved profiles, and benchmark logs
 *.ini
-profiles/
+profiles/*
+!profiles/Default.ini
 tests/*.log

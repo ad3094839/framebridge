@@ -1,3 +1,4 @@
+#include "audio/audio_delay_ring.h"
 #include "cadence/cadence_engine.h"
 #include "cadence/frame_gen_pacer.h"
 #include "cadence/luma_mad_avx2.h"
@@ -236,6 +237,14 @@ bool TestAppConfigRoundTrip() {
     cfg.render.debandThreshold = 0.015f;
     cfg.fxEnabled["Clarity"] = true;
     cfg.fxUniforms["Clarity.ClarityStrength"] = 0.42f;
+    cfg.audio.enabled = true;
+    cfg.audio.muted = true;
+    cfg.audio.volume = 0.72f;
+    cfg.audio.inputDeviceId = "{0.0.1.00000000}.{in-guid}";
+    cfg.audio.outputDeviceId = "{0.0.0.00000000}.{out-guid}";
+    cfg.audio.autoLipSync = false;
+    cfg.audio.manualDelayMs = 24.5f;
+    cfg.captureDeviceLink = R"(\\?\usb#vid_345f&pid_2131&mi_00#test)";
 
     const auto tmpIni = std::filesystem::temp_directory_path() / "framebridge_test.ini";
     if (!Expect(fb::SaveAppConfig(tmpIni.wstring(), cfg), "SaveAppConfig")) return false;
@@ -261,6 +270,11 @@ bool TestAppConfigRoundTrip() {
     if (!Expect(std::abs(loaded.render.vibrance - 0.35f) < 1e-5f, "RoundTrip vibrance")) return false;
     if (!Expect(loaded.fxEnabled["Clarity"], "RoundTrip fxEnabled")) return false;
     if (!Expect(std::abs(loaded.fxUniforms["Clarity.ClarityStrength"] - 0.42f) < 1e-5f, "RoundTrip fxUniforms")) return false;
+    if (!Expect(loaded.audio.enabled && loaded.audio.muted && !loaded.audio.autoLipSync, "RoundTrip audio flags")) return false;
+    if (!Expect(std::abs(loaded.audio.volume - 0.72f) < 1e-5f, "RoundTrip audio volume")) return false;
+    if (!Expect(std::abs(loaded.audio.manualDelayMs - 24.5f) < 1e-5f, "RoundTrip audio manualDelayMs")) return false;
+    if (!Expect(loaded.audio.inputDeviceId == cfg.audio.inputDeviceId && loaded.audio.outputDeviceId == cfg.audio.outputDeviceId, "RoundTrip audio IDs")) return false;
+    if (!Expect(loaded.captureDeviceLink == cfg.captureDeviceLink, "RoundTrip captureDeviceLink")) return false;
     return true;
 }
 
@@ -370,6 +384,8 @@ bool TestProfileManager() {
     cfg.render.rawPassthrough = true;  // Runtime-only: must not persist as true!
     cfg.fxEnabled["Clarity"] = true;
     cfg.fxUniforms["Clarity.ClarityStrength"] = 0.55f;
+    cfg.audio.enabled = true;
+    cfg.audio.manualDelayMs = 15.0f;
 
     if (!Expect(SaveProfile(profDir.wstring(), "Halo 30fps", cfg), "SaveProfile 1")) return false;
     cfg.render.frameGenMode = FrameGenMode::InApp4x;
@@ -386,12 +402,112 @@ bool TestProfileManager() {
     if (!Expect(std::abs(loaded.render.vibrance - 0.45f) < 1e-5f, "Profile vibrance")) return false;
     if (!Expect(!loaded.render.rawPassthrough, "rawPassthrough must not persist in profile INI")) return false;
     if (!Expect(loaded.fxEnabled["Clarity"] && std::abs(loaded.fxUniforms["Clarity.ClarityStrength"] - 0.55f) < 1e-5f, "Profile Custom fx")) return false;
+    if (!Expect(loaded.audio.enabled && std::abs(loaded.audio.manualDelayMs - 15.0f) < 1e-5f, "Profile Audio")) return false;
 
     if (!Expect(DeleteProfile(profDir.wstring(), "Halo 30fps"), "DeleteProfile")) return false;
     const auto listAfter = ListProfiles(profDir.wstring());
     if (!Expect(listAfter.size() == 1 && listAfter[0] == "Alpha Game", "ListProfiles after delete")) return false;
 
     std::filesystem::remove_all(profDir, ec);
+    return true;
+}
+
+bool TestAudioDelayRing() {
+    using namespace fb;
+    AudioDelayRing ring;
+
+    // 1. Exact impulse delay at 40 ms (1920 frames @ 48 kHz)
+    ring.Reset(48000, 40.0);
+    std::vector<float> inBlock(480 * 2, 0.0f);
+    std::vector<float> outBlock(480 * 2, 0.0f);
+    size_t impulseAt = SIZE_MAX;
+    for (size_t blk = 0; blk < 6; ++blk) {
+        std::fill(inBlock.begin(), inBlock.end(), 0.0f);
+        if (blk == 0) {
+            inBlock[0] = 1.0f;
+            inBlock[1] = -1.0f;
+        }
+        ring.PushInterleaved(inBlock.data(), 480);
+        ring.PopResampled(outBlock.data(), 480, 40.0, 1.0f, false);
+        for (size_t i = 0; i < 480; ++i) {
+            if (outBlock[i * 2] > 0.8f) {
+                impulseAt = blk * 480 + i;
+            }
+        }
+    }
+    if (!Expect(impulseAt == 1920, "AudioDelayRing exact 40ms impulse delay")) return false;
+    if (!Expect(ring.Underruns() == 0 && ring.Overruns() == 0, "AudioDelayRing zero xruns on steady stream")) return false;
+
+    // 2. Clock-drift resampler tracks +2083 ppm (481 in vs 480 out per 10 ms)
+    ring.Reset(48000, 40.0);
+    std::vector<float> fastIn(481 * 2, 0.1f);
+    for (int blk = 0; blk < 250; ++blk) {
+        ring.PushInterleaved(fastIn.data(), 481);
+        ring.PopResampled(outBlock.data(), 480, 40.0, 0.8f, false);
+    }
+    if (!Expect(ring.EffectiveDelayMs() >= 35.0 && ring.EffectiveDelayMs() <= 45.0, "Drift resampler stabilizes delay")) return false;
+    if (!Expect(ring.DriftPct() > 0.05, "Drift resampler increases playback rate for faster producer")) return false;
+    if (!Expect(ring.Underruns() == 0 && ring.Overruns() == 0, "Drift resampler avoids xruns")) return false;
+
+    // 3. Smooth delay slew (10 ms -> 35 ms)
+    ring.Reset(48000, 10.0);
+    std::fill(inBlock.begin(), inBlock.end(), 0.25f);
+    for (int blk = 0; blk < 700; ++blk) {
+        ring.PushInterleaved(inBlock.data(), 480);
+        ring.PopResampled(outBlock.data(), 480, 35.0, 0.85f, false);
+    }
+    if (!Expect(ring.EffectiveDelayMs() >= 32.0 && ring.EffectiveDelayMs() <= 38.0, "Delay ring slews cleanly to 35 ms")) return false;
+
+    // 4. Mute ramp reaches 0.0 cleanly within 10 ms (480 frames > 5 ms ramp)
+    ring.PushInterleaved(inBlock.data(), 480);
+    ring.PopResampled(outBlock.data(), 480, 35.0, 0.85f, true);
+    if (!Expect(std::abs(outBlock[(480 - 1) * 2]) < 1e-6f, "Mute ramp silences output cleanly")) return false;
+
+    return true;
+}
+
+bool TestAutoLipSyncEstimator() {
+    using namespace fb;
+    LipSyncEstimateInput in{};
+    in.autoLipSync = true;
+    in.gpuTotalMs = 2.0;
+
+    // Raw passthrough forces 0 auto delay
+    in.rawPassthrough = true;
+    in.frameGenMode = FrameGenMode::InApp3x;
+    in.smoothedUniqueIntervalMs = 33.333;
+    double autoPart = -1.0;
+    double total = ComputeAutoLipSyncDelayMs(in, &autoPart);
+    if (!Expect(std::abs(autoPart) < 1e-6 && std::abs(total) < 1e-6, "Raw passthrough zeroes auto lip-sync")) return false;
+
+    // FG Off without pacer -> GPU latency only
+    in.rawPassthrough = false;
+    in.frameGenMode = FrameGenMode::Off;
+    in.smoothPacerEnabled = false;
+    total = ComputeAutoLipSyncDelayMs(in, &autoPart);
+    if (!Expect(std::abs(total - 2.0) < 1e-5, "FG Off auto lip-sync equals GPU latency")) return false;
+
+    // FG Off with pacer -> GPU + half pacer target
+    in.smoothPacerEnabled = true;
+    in.pacerTargetMs = 33.333;
+    total = ComputeAutoLipSyncDelayMs(in, &autoPart);
+    if (!Expect(std::abs(total - (2.0 + 16.6665)) < 1e-3, "FG Off + pacer auto lip-sync")) return false;
+
+    // FG 2x @ 30 FPS -> unique interval + GPU
+    in.frameGenMode = FrameGenMode::InApp2x;
+    in.smoothedUniqueIntervalMs = 33.333;
+    in.gpuTotalMs = 3.0;
+    total = ComputeAutoLipSyncDelayMs(in, &autoPart);
+    if (!Expect(std::abs(total - 36.333) < 1e-3, "FG 2x auto lip-sync")) return false;
+
+    // Negative manual trim clamps safely at 0.0
+    in.frameGenMode = FrameGenMode::Off;
+    in.smoothPacerEnabled = false;
+    in.gpuTotalMs = 2.0;
+    in.manualDelayMs = -20.0f;
+    total = ComputeAutoLipSyncDelayMs(in, &autoPart);
+    if (!Expect(std::abs(total) < 1e-6, "Negative manual trim clamps at 0 ms")) return false;
+
     return true;
 }
 
@@ -417,6 +533,12 @@ int main() {
         return 1;
     }
     if (!TestProfileManager()) {
+        return 1;
+    }
+    if (!TestAudioDelayRing()) {
+        return 1;
+    }
+    if (!TestAutoLipSyncEstimator()) {
         return 1;
     }
     std::printf("ALL TESTS PASSED\n");
